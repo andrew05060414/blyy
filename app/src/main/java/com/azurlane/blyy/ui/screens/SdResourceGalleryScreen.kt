@@ -38,7 +38,6 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.SdStorage
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -69,6 +68,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.azurlane.blyy.ui.components.BlyySkeletonGrid
 import com.azurlane.blyy.ui.components.AdaptiveScreenBackground
+import com.azurlane.blyy.ui.components.BlyyFormDialog
 import com.azurlane.blyy.ui.components.BlyyPanel
 import com.azurlane.blyy.ui.components.BlyyTopBar
 import com.azurlane.blyy.ui.theme.AppSpacing
@@ -276,9 +276,9 @@ fun SdResourceGalleryScreen(
 
     // ── 删除确认对话框 ──
     deleteTarget?.let { target ->
-        AlertDialog(
-            onDismissRequest = { deleteTarget = null },
-            title = { Text("删除资源") },
+        BlyyFormDialog(
+            onDismiss = { deleteTarget = null },
+            title = "删除资源",
             text = {
                 Text(
                     "确认删除「${target.name}」？\n该操作会移除资源目录，不可恢复。",
@@ -317,9 +317,9 @@ fun SdResourceGalleryScreen(
 
     // ── 重命名对话框 ──
     renameTarget?.let { target ->
-        AlertDialog(
-            onDismissRequest = { renameTarget = null },
-            title = { Text("重命名资源") },
+        BlyyFormDialog(
+            onDismiss = { renameTarget = null },
+            title = "重命名资源",
             text = {
                 OutlinedTextField(
                     value = renameText,
@@ -376,9 +376,11 @@ private fun SdResourceCard(
     onClick: () -> Unit,
     onLongClick: () -> Unit
 ) {
-    val accentColor = if (resource.source == SDResourceSource.CUSTOM)
-        MaterialTheme.colorScheme.tertiary
-    else MaterialTheme.colorScheme.primary
+    val accentColor = when (resource.source) {
+        SDResourceSource.CUSTOM -> MaterialTheme.colorScheme.tertiary
+        SDResourceSource.GAME_IMPORT -> MaterialTheme.colorScheme.secondary
+        SDResourceSource.SHIP -> MaterialTheme.colorScheme.primary
+    }
 
     BlyyPanel(
         modifier = Modifier
@@ -487,17 +489,17 @@ private fun SdResourceCard(
                     }
                 }
 
-                // 来源徽章（左下角，仅自定义资源显示）
-                if (resource.source == SDResourceSource.CUSTOM) {
+                // 来源徽章（左下角：自定义 / 游戏导入）
+                if (resource.source != SDResourceSource.SHIP) {
                     Surface(
                         modifier = Modifier
                             .align(Alignment.BottomStart)
                             .padding(AppSpacing.Xs),
                         shape = RoundedCornerShape(AppSpacing.Corner.Full),
-                        color = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.85f)
+                        color = accentColor.copy(alpha = 0.85f)
                     ) {
                         Text(
-                            text = "自定义",
+                            text = if (resource.source == SDResourceSource.GAME_IMPORT) "游戏导入" else "自定义",
                             style = AppTypography.CardLabel,
                             color = Color.White,
                             fontWeight = FontWeight.SemiBold,
@@ -549,15 +551,9 @@ private fun SdResourcePreviewDialog(
     onDelete: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Text(
-                resource.name,
-                style = AppTypography.TitleMedium,
-                fontWeight = FontWeight.Bold
-            )
-        },
+    BlyyFormDialog(
+        onDismiss = onDismiss,
+        title = resource.name,
         text = {
             Column(modifier = Modifier.fillMaxWidth()) {
                 // 预览图（大尺寸）
@@ -601,7 +597,14 @@ private fun SdResourcePreviewDialog(
                 // 资源信息
                 SdInfoRow(label = "ID", value = resource.id)
                 SdInfoRow(label = "类型", value = if (resource.isSpine) "Spine 动画" else "静态图片")
-                SdInfoRow(label = "来源", value = if (resource.source == SDResourceSource.SHIP) "舰娘" else "自定义")
+                SdInfoRow(
+                    label = "来源",
+                    value = when (resource.source) {
+                        SDResourceSource.SHIP -> "舰娘"
+                        SDResourceSource.CUSTOM -> "自定义"
+                        SDResourceSource.GAME_IMPORT -> "游戏导入（只读）"
+                    }
+                )
                 SdInfoRow(label = "皮肤数", value = "${resource.skinCount}")
 
                 if (resource.skinCount > 1) {

@@ -3,6 +3,16 @@ package com.azurlane.blyy.data.repository
 import android.content.Context
 import android.net.Uri
 import android.util.Log
+import com.azurlane.blyy.data.backup.ShipStateBackup
+import com.azurlane.blyy.data.model.GalleryCacheSnapshot
+import com.azurlane.blyy.data.model.ProfileCacheSnapshot
+import com.azurlane.blyy.data.model.ShipCache
+import com.azurlane.blyy.data.model.VoicesCacheSnapshot
+import com.azurlane.blyy.data.model.toCharacterInfo
+import com.azurlane.blyy.data.model.toLabeledUrls
+import com.azurlane.blyy.data.model.toProfileSnapshot
+import com.azurlane.blyy.data.local.PlayerSettingsDataStore
+import com.azurlane.blyy.data.local.ShipCacheDao
 import com.azurlane.blyy.data.local.ShipDao
 import com.azurlane.blyy.data.model.Ship
 import com.azurlane.blyy.data.model.ShipCharacterInfo
@@ -11,23 +21,51 @@ import com.azurlane.blyy.data.model.StudentGallery
 import com.azurlane.blyy.data.model.StudentGalleryImage
 import com.azurlane.blyy.data.model.StudentGalleryTab
 import com.azurlane.blyy.data.model.StudentGalleryVideo
+import com.azurlane.blyy.util.SkinVoiceIndex
 import com.azurlane.blyy.data.model.StudentFilterData
 import com.azurlane.blyy.data.model.VoiceLine
 import com.azurlane.blyy.util.NetworkHelper
+import com.azurlane.blyy.util.wiki.WikiUrls
+import com.azurlane.blyy.util.VoiceBlockParser
 import com.azurlane.blyy.util.WebViewHtmlFetcher
 import com.azurlane.blyy.viewmodel.ArchiveType
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
 import javax.inject.Inject
 import javax.inject.Singleton
+import com.azurlane.blyy.widget.WidgetSync
 import java.util.concurrent.ConcurrentHashMap
 
 private const val TAG = "ShipRepository"
+
+/** 打包的静态生日名单（assets 根目录，scripts/_fetch_birthdays.py 离线生成） */
+private const val BIRTHDAYS_ASSET = "blhx_birthdays.json"
+
+/**
+ * 语音数据解析结果（[ShipRepository.fetchVoices] 返回值）。
+ *
+ * 数据类属性顺序与旧 Triple 一致（voices → defaultFigureUrl → skinFigureMap），
+ * 现有调用方的 `val (voices, _, _) = getVoicesUseCase(...)` 解构写法无需修改。
+ *
+ * @param defaultChibiUrl wiki 页面默认 Q版小人（SD 静态图）URL；
+ *        供秘书舰在未匹配到本地 SD 资源时回退显示，页面无小人时为 null
+ */
+data class VoicesData(
+    val voices: List<VoiceLine>,
+    val defaultFigureUrl: String?,
+    val skinFigureMap: Map<String, String>,
+    val defaultChibiUrl: String? = null,
+    /** true = 本次是网络失败后从 `ship_cache` 取到的快照（UI 需要如实告知） */
+    val fromCache: Boolean = false
+)
 
 /**
  * 舰船/学生数据仓库。
@@ -39,14 +77,29 @@ private const val TAG = "ShipRepository"
 @Singleton
 class ShipRepository @Inject constructor(
     private val shipDao: ShipDao,
+    private val shipCacheDao: ShipCacheDao,
     private val networkHelper: NetworkHelper,
+    private val settings: PlayerSettingsDataStore,
     @ApplicationContext private val context: Context
 ) {
+
+    /**
+     * 本地缓存序列化器（v10 起语音/立绘/档案/详情落库）。
+     * 容错读取：旧版本写入的 JSON 缺字段时按默认值补齐，不因缓存损坏而崩溃。
+     */
+    private val cacheJson = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
     companion object {
-        private val WIKI_NAME_MAPPING = mapOf(
-            "DEAD" to "DEAD_MASTER",
-            "BLACK★ROCK" to "BLACK★ROCK_SHOOTER"
-        )
+        /**
+         * 单类缓存 JSON 的体积上限（字符数）。
+         *
+         * 正常舰娘：语音快照 3–40 KB、立绘 2–10 KB、详情 < 4 KB。
+         * 一旦 wiki 页面结构异常（把整页 HTML 当文本抓进来）就可能生成几 MB 的 JSON，
+         * 写进 SQLite 会拖慢每次读取（DataStore/Room 全量反序列化），因此设上限兜底。
+         */
+        private const val MAX_CACHE_JSON_CHARS = 256 * 1024
 
         private const val GAMEKEE_STUDENT_LIST_URL =
             "https://www.gamekee.com/ba/second/23941"
@@ -83,6 +136,14 @@ class ShipRepository @Inject constructor(
     private val VOICE_CACHE_EXPIRY_MS = 60 * 60 * 1000L // 1 小时
 
     /**
+     * 语音拉取单飞锁（按 studentLink 一把）。
+     * 缓存未命中时两个并发请求（如快速重进语音页、上层重试）都会触发一次 6-8 秒的
+     * WebView 渲染；锁内二次检查缓存，保证同一链接同一时刻只有一次网络拉取。
+     * 容量受学生总数（~300）约束，无需淘汰。
+     */
+    private val voiceFetchLocks = ConcurrentHashMap<String, Mutex>()
+
+    /**
      * 获取学生语音（带内存缓存）
      *
      * 缓存策略：
@@ -93,28 +154,32 @@ class ShipRepository @Inject constructor(
      * @param forceRefresh 是否强制刷新（忽略缓存）
      */
     suspend fun fetchStudentVoicesCached(studentLink: String, forceRefresh: Boolean = false): Triple<List<VoiceLine>, String, Map<String, String>> {
-        // 检查内存缓存
         if (!forceRefresh) {
-            val cached = voiceCache[studentLink]
-            if (cached != null && System.currentTimeMillis() - cached.timestamp < VOICE_CACHE_EXPIRY_MS) {
-                Log.d(TAG, "Voice cache hit for $studentLink, age=${(System.currentTimeMillis() - cached.timestamp) / 1000}s")
-                return Triple(cached.voices, cached.avatarUrl, cached.skinFigureMap)
-            }
+            readFreshVoiceCache(studentLink)?.let { return it }
         }
+        return voiceFetchLocks.computeIfAbsent(studentLink) { Mutex() }.withLock {
+            // 锁内二次检查：等锁期间可能已被前一个请求拉取完成
+            if (!forceRefresh) {
+                readFreshVoiceCache(studentLink)?.let { return it }
+            }
+            val result = fetchStudentVoices(studentLink)
+            // 写入缓存
+            voiceCache[studentLink] = VoiceCacheEntry(
+                voices = result.first,
+                avatarUrl = result.second,
+                skinFigureMap = result.third,
+                timestamp = System.currentTimeMillis()
+            )
+            Log.d(TAG, "Voice cache updated for $studentLink, ${result.first.size} voices")
+            result
+        }
+    }
 
-        // 缓存未命中或强制刷新：从网络拉取
-        val result = fetchStudentVoices(studentLink)
-
-        // 写入缓存
-        voiceCache[studentLink] = VoiceCacheEntry(
-            voices = result.first,
-            avatarUrl = result.second,
-            skinFigureMap = result.third,
-            timestamp = System.currentTimeMillis()
-        )
-        Log.d(TAG, "Voice cache updated for $studentLink, ${result.first.size} voices")
-
-        return result
+    private fun readFreshVoiceCache(studentLink: String): Triple<List<VoiceLine>, String, Map<String, String>>? {
+        val cached = voiceCache[studentLink] ?: return null
+        if (System.currentTimeMillis() - cached.timestamp >= VOICE_CACHE_EXPIRY_MS) return null
+        Log.d(TAG, "Voice cache hit for $studentLink, age=${(System.currentTimeMillis() - cached.timestamp) / 1000}s")
+        return Triple(cached.voices, cached.avatarUrl, cached.skinFigureMap)
     }
 
     suspend fun refreshShipsFromWiki(archiveType: ArchiveType = ArchiveType.DOCK) = withContext(Dispatchers.IO) {
@@ -149,10 +214,27 @@ class ShipRepository @Inject constructor(
                         Ship(name, avatar, border, relativeLink, type, rarity, faction, extra, archiveType.name)
                     } catch (e: Exception) { null }
                 }
+                if (ships.isEmpty()) {
+                    // 条目存在但全部解析失败（wiki 结构变更/反爬半成功）：与 STUDENT 路径
+                    // 一致直接抛出。若继续用空列表走删除流程，Room 会生成 `NOT IN ()`
+                    // 非法 SQL 直接崩溃。
+                    throw IllegalStateException("舰船数据解析异常：${elements.size} 个条目全部解析失败，可能页面结构已变更。")
+                }
                 shipDao.upsertShips(ships)
                 // 删除本地已不存在的舰船，保持数据库整洁（限定 archiveType 避免误删学生记录）
-                shipDao.deleteOldShipsByArchiveType(archiveType.name, ships.map { it.name })
+                shipDao.deleteStaleShips(archiveType.name, ships.map { it.name })
+                // 档案刷新后回填生日（覆盖 upsert 新增的空生日行；仅写差异行，幂等）
+                if (archiveType == ArchiveType.DOCK) {
+                    runCatching { seedDockBirthdaysIfNeeded() }
+                        .onFailure { Log.w(TAG, "生日回填失败（不影响档案数据）", it) }
+                }
                 Log.d(TAG, "Successfully refreshed ${ships.size} ships")
+                // 备份恢复时若名录还没建起来，誓约条目会暂存起来，这里补写（幂等）
+                applyPendingOathRestore()
+                // 图鉴从空到有/内容变化影响「今日推荐舰娘」候选池，同步刷新桌面小组件
+                if (archiveType == ArchiveType.DOCK) {
+                    WidgetSync.enqueueUpdate(context)
+                }
             },
             onFailure = { e ->
                 Log.e(TAG, "Failed to refresh ships", e)
@@ -161,8 +243,87 @@ class ShipRepository @Inject constructor(
         )
     }
 
-    private fun formatUrl(url: String): String {
-        if (url.isEmpty()) return ""
+    // ---------- 生日静态名单回填 ----------
+
+    private val birthdayJson = Json { ignoreUnknownKeys = true }
+
+    /** 备份恢复专用（待补誓约名单的反序列化） */
+    private val backupJson = Json { ignoreUnknownKeys = true }
+
+    /**
+     * 补写「备份恢复时还不在库里」的誓约记录。
+     *
+     * 新装/离线时直接恢复备份，`ships` 表可能还是空的：此时恢复流程把誓约名单写进
+     * DataStore 的 `pending_oath_restore`，等 `refreshShipsFromWiki` /
+     * `refreshStudentsFromGamekee` 建好名录后再回来应用，避免"恢复成功但誓约全丢"。
+     *
+     * 幂等：读取后即清空标记；只把 isFavorite 置 true，不会反向取消。
+     */
+    private suspend fun applyPendingOathRestore() {
+        val json = runCatching { settings.takePendingOathRestore() }.getOrNull() ?: return
+        if (json.isBlank()) return
+        val states = runCatching {
+            backupJson.decodeFromString<List<ShipStateBackup>>(json)
+        }.getOrNull()
+        if (states.isNullOrEmpty()) return
+
+        var applied = 0
+        states.forEach { state ->
+            if (!state.favorite) return@forEach
+            if (shipDao.getShipByName(state.name, state.archiveType) != null) {
+                shipDao.updateFavorite(state.name, state.archiveType, true)
+                applied++
+            }
+        }
+        Log.i(TAG, "applyPendingOathRestore: $applied/${states.size} oath(s) applied")
+    }
+
+    @Volatile
+    private var cachedBirthdays: Map<String, String>? = null
+    private val birthdayMutex = Mutex()
+
+    /**
+     * 读取打包的静态生日名单（assets/blhx_birthdays.json，舰名 → "MM-DD"）。
+     * 进程内缓存一次；文件缺失/损坏返回空表（生日功能整体静默降级，不影响其他功能）。
+     */
+    suspend fun loadPackagedBirthdays(): Map<String, String> {
+        cachedBirthdays?.let { return it }
+        return withContext(Dispatchers.IO) {
+            birthdayMutex.withLock {
+                cachedBirthdays?.let { return@withContext it }
+                val map = runCatching {
+                    context.assets.open(BIRTHDAYS_ASSET).bufferedReader(Charsets.UTF_8).use { reader ->
+                        birthdayJson.decodeFromString<Map<String, String>>(reader.readText())
+                    }
+                }.onFailure {
+                    Log.w(TAG, "读取生日名单失败（功能降级为无生日）", it)
+                }.getOrDefault(emptyMap())
+                cachedBirthdays = map
+                map
+            }
+        }
+    }
+
+    /** 把静态名单回填进 ships 表（仅写差异行），返回实际变更行数 */
+    suspend fun seedDockBirthdaysIfNeeded(): Int {
+        val map = loadPackagedBirthdays()
+        return if (map.isNotEmpty()) shipDao.seedDockBirthdays(map) else 0
+    }
+
+    /**
+     * 回填生日并在确有变更时同步刷新桌面小组件。
+     * 生日日历页打开时调用：v9 迁移后旧库首次回填会让小组件从"无数据"变为可用，
+     * 无变更时不发无谓的组件刷新。
+     */
+    suspend fun seedDockBirthdaysAndSyncWidgets(): Int {
+        val changed = seedDockBirthdaysIfNeeded()
+        if (changed > 0) {
+            WidgetSync.enqueueUpdate(context)
+        }
+        return changed
+    }
+
+    private fun formatUrl(url: String): String {        if (url.isEmpty()) return ""
         var res = when {
             url.startsWith("//") -> "https:$url"
             url.startsWith("/") -> "https://wiki.biligame.com$url"
@@ -178,27 +339,40 @@ class ShipRepository @Inject constructor(
         return res
     }
 
-    private fun normalizeShipName(shipName: String): String {
-        var processedName = shipName
-        if (processedName.contains(".改")) {
-            processedName = processedName.replace(".改", "")
-        } else if (processedName.contains("改")) {
-            processedName = processedName.replace("改", "")
-        } else if (processedName.contains("Kai")) {
-            processedName = processedName.replace("Kai", "")
+    /** 舰名归一化（`.改`/`Kai` 后缀与特例映射）统一由 [WikiUrls] 提供，避免四处各写一份 */
+    private fun normalizeShipName(shipName: String): String = WikiUrls.normalize(shipName)
+
+    private fun buildWikiUrl(shipName: String): String = WikiUrls.page(shipName)
+
+
+
+    /**
+     * 抓取舰娘语音（含皮肤立绘映射、Q 版小人 URL）。
+     *
+     * v10 起**先网络、后本地缓存**：网络失败时回落到 `ship_cache` 里上次成功的快照，
+     * 断网/弱网也能看到完整台词列表（这正是"冷启动必须联网"的根治点）。
+     * 缓存按 `(shipName, archiveType)` 隔离，DOCK 与 STUDENT 不会互相覆盖。
+     */
+    suspend fun fetchVoices(
+        shipName: String,
+        archiveType: String = "DOCK"
+    ): VoicesData = withContext(Dispatchers.IO) {
+        try {
+            val data = fetchVoicesFromNetwork(shipName)
+            cacheVoices(shipName, archiveType, data)
+            data
+        } catch (e: Exception) {
+            val cached = readCachedVoices(shipName, archiveType)
+            if (cached != null) {
+                Log.w(TAG, "fetchVoices 使用本地缓存（网络失败：${e.message}）")
+                cached
+            } else {
+                throw e
+            }
         }
-        return WIKI_NAME_MAPPING[processedName] ?: processedName
     }
 
-    private fun buildWikiUrl(shipName: String): String {
-        val wikiName = normalizeShipName(shipName)
-        val encodedName = Uri.encode(wikiName)
-        return "https://wiki.biligame.com/blhx/$encodedName"
-    }
-
-
-
-    suspend fun fetchVoices(shipName: String): Triple<List<VoiceLine>, String, Map<String, String>> = withContext(Dispatchers.IO) {
+    private suspend fun fetchVoicesFromNetwork(shipName: String): VoicesData = withContext(Dispatchers.IO) {
         val url = buildWikiUrl(shipName)
         
         Log.d(TAG, "Fetching voices from: $url")
@@ -209,6 +383,9 @@ class ShipRepository @Inject constructor(
             onSuccess = { doc ->
                 val skinFigureMap = extractSkinFigureMap(doc)
                 val defaultFigureUrl = skinFigureMap.values.firstOrNull() ?: extractFigureUrl(doc)
+                // 默认 Q版小人（SD 静态图）：与 fetchShipGallery 同源解析，
+                // 供秘书舰在未匹配本地 SD 资源时回退显示（避免回退到完整立绘大图）
+                val defaultChibiUrl = collectChibiCandidates(doc).firstOrNull()?.second
 
                 val voices = mutableListOf<VoiceLine>()
                 val tables = doc.select(".table-ShipWordsTable")
@@ -237,10 +414,10 @@ class ShipRepository @Inject constructor(
                             
                             if (blocks.isNotEmpty()) {
                                 blocks.forEach { block ->
-                                    parseBlockToVoice(block, skinName, baseScene, voices)
+                                    VoiceBlockParser.parse(block, skinName, baseScene, voices)
                                 }
                             } else {
-                                parseBlockToVoice(td, skinName, baseScene, voices)
+                                VoiceBlockParser.parse(td, skinName, baseScene, voices)
                             }
                         }
                     }
@@ -249,14 +426,105 @@ class ShipRepository @Inject constructor(
                 if (voices.isEmpty()) throw IllegalStateException("未找到语音数据")
                 
                 Log.d(TAG, "Found ${voices.size} voices, ${skinFigureMap.size} skin figures")
-                
-                Triple(voices, defaultFigureUrl, skinFigureMap)
+
+                VoicesData(voices, defaultFigureUrl, skinFigureMap, defaultChibiUrl)
             },
             onFailure = { e ->
                 Log.e(TAG, "Failed to fetch voices", e)
                 throw e
             }
         )
+    }
+
+    // ---------- v10：语音 / 立绘 / 档案的本地缓存 ----------
+
+    private suspend fun cacheVoices(shipName: String, archiveType: String, data: VoicesData) {
+        runCatching {
+            val encoded = cacheJson.encodeToString(
+                VoicesCacheSnapshot(
+                    voices = data.voices,
+                    defaultFigureUrl = data.defaultFigureUrl,
+                    skinFigureMap = data.skinFigureMap,
+                    defaultChibiUrl = data.defaultChibiUrl,
+                    fetchedAt = System.currentTimeMillis()
+                )
+            )
+            if (encoded.length > MAX_CACHE_JSON_CHARS) {
+                Log.w(TAG, "cacheVoices skipped: json too large (${encoded.length})")
+                return@runCatching
+            }
+            shipCacheDao.putVoices(shipName = shipName, archiveType = archiveType, json = encoded)
+        }.onFailure { Log.w(TAG, "cacheVoices failed: ${it.message}") }
+    }
+
+    private suspend fun readCachedVoices(shipName: String, archiveType: String): VoicesData? {
+        val raw = runCatching { shipCacheDao.get(shipName, archiveType)?.voicesJson }.getOrNull()
+        if (raw.isNullOrBlank()) return null
+        val snapshot = runCatching {
+            cacheJson.decodeFromString<VoicesCacheSnapshot>(raw)
+        }.getOrNull() ?: return null
+        if (snapshot.voices.isEmpty()) return null
+        return VoicesData(
+            voices = snapshot.voices,
+            defaultFigureUrl = snapshot.defaultFigureUrl,
+            skinFigureMap = snapshot.skinFigureMap,
+            defaultChibiUrl = snapshot.defaultChibiUrl,
+            fromCache = true
+        )
+    }
+
+    private suspend fun cacheGallery(shipName: String, archiveType: String, gallery: ShipGallery) {
+        if (gallery.illustrations.isEmpty() && gallery.figures.isEmpty()) return
+        runCatching {
+            val encoded = cacheJson.encodeToString(
+                GalleryCacheSnapshot(
+                    shipName = gallery.shipName,
+                    illustrations = gallery.illustrations.toLabeledUrls(),
+                    figures = gallery.figures.toLabeledUrls(),
+                    fetchedAt = System.currentTimeMillis()
+                )
+            )
+            if (encoded.length > MAX_CACHE_JSON_CHARS) {
+                Log.w(TAG, "cacheGallery skipped: json too large (${encoded.length})")
+                return@runCatching
+            }
+            shipCacheDao.putGallery(shipName = shipName, archiveType = archiveType, json = encoded)
+        }.onFailure { Log.w(TAG, "cacheGallery failed: ${it.message}") }
+    }
+
+    private suspend fun readCachedGallery(shipName: String, archiveType: String): ShipGallery? {
+        val raw = runCatching { shipCacheDao.get(shipName, archiveType)?.galleryJson }.getOrNull()
+        if (raw.isNullOrBlank()) return null
+        val snapshot = runCatching {
+            cacheJson.decodeFromString<GalleryCacheSnapshot>(raw)
+        }.getOrNull() ?: return null
+        if (snapshot.illustrations.isEmpty() && snapshot.figures.isEmpty()) return null
+        return ShipGallery(
+            shipName = snapshot.shipName.ifBlank { shipName },
+            illustrations = snapshot.illustrations.map { it.label to it.url },
+            figures = snapshot.figures.map { it.label to it.url }
+        )
+    }
+
+    private suspend fun cacheProfile(shipName: String, archiveType: String, info: ShipCharacterInfo) {
+        if (!info.hasAnyInfo()) return
+        runCatching {
+            shipCacheDao.putProfile(
+                shipName = shipName,
+                archiveType = archiveType,
+                json = cacheJson.encodeToString(info.toProfileSnapshot())
+            )
+        }.onFailure { Log.w(TAG, "cacheProfile failed: ${it.message}") }
+    }
+
+    private suspend fun readCachedProfile(shipName: String, archiveType: String): ShipCharacterInfo? {
+        val raw = runCatching { shipCacheDao.get(shipName, archiveType)?.profileJson }.getOrNull()
+        if (raw.isNullOrBlank()) return null
+        val snapshot = runCatching {
+            cacheJson.decodeFromString<ProfileCacheSnapshot>(raw)
+        }.getOrNull() ?: return null
+        val info = snapshot.toCharacterInfo(shipName)
+        return if (info.hasAnyInfo()) info else null
     }
 
     private fun extractSkinFigureMap(doc: org.jsoup.nodes.Document): Map<String, String> {
@@ -360,7 +628,66 @@ class ShipRepository @Inject constructor(
         return figureUrl
     }
 
-    suspend fun fetchShipGallery(shipName: String): ShipGallery = withContext(Dispatchers.IO) {
+    /**
+     * 抓取 wiki 页面隐藏图层中的所有 Q版小人（SD 静态图）候选。
+     *
+     * 供 [fetchShipGallery]（皮肤→小人映射）与 [fetchVoices]（默认小人）、
+     * [fetchDefaultChibiUrl] 共用，保证三处解析口径一致。
+     *
+     * @return Pair(alt 文本, 图片 URL) 列表，仅含 .png 静态图
+     */
+    private fun collectChibiCandidates(doc: org.jsoup.nodes.Document): List<Pair<String, String>> {
+        val chibiCandidates = mutableListOf<Pair<String, String>>()
+        doc.select(".data-container img, .qchar-container img, .qchar-figure img").forEach { img ->
+            val alt = img.attr("alt").ifEmpty { img.attr("title") }.trim()
+            val src = formatUrl(img.attr("src").ifEmpty { img.attr("data-src") })
+            if (src.endsWith(".png")) {
+                chibiCandidates.add(Pair(alt, src))
+            }
+        }
+        return chibiCandidates
+    }
+
+    /**
+     * 抓取舰娘 wiki 页面的默认 Q版小人（SD 静态图）URL。
+     *
+     * 供秘书舰在"查看立绘"无手动选择记录时回退到默认小人。
+     *
+     * @return 小人图片 URL；页面无小人或请求失败时返回空串
+     */
+    suspend fun fetchDefaultChibiUrl(shipName: String): String = withContext(Dispatchers.IO) {
+        val url = buildWikiUrl(shipName)
+        networkHelper.fetchDocument(url, maxRetries = 2).fold(
+            onSuccess = { doc ->
+                collectChibiCandidates(doc).firstOrNull()?.second ?: ""
+            },
+            onFailure = { e ->
+                Log.w(TAG, "fetchDefaultChibiUrl failed for $shipName", e)
+                ""
+            }
+        )
+    }
+
+    /**
+     * 抓取立绘（皮肤图 + Q 版小人）。
+     *
+     * v10 起同样"网络优先、缓存兜底"：网络失败返回上次缓存；两者都没有时返回空对象
+     * （与旧行为一致，UI 会显示"暂无立绘"而不是崩溃）。
+     */
+    suspend fun fetchShipGallery(
+        shipName: String,
+        archiveType: String = "DOCK"
+    ): ShipGallery = withContext(Dispatchers.IO) {
+        val fresh = fetchShipGalleryFromNetwork(shipName)
+        if (fresh.illustrations.isNotEmpty() || fresh.figures.isNotEmpty()) {
+            cacheGallery(shipName, archiveType, fresh)
+            fresh
+        } else {
+            readCachedGallery(shipName, archiveType) ?: fresh
+        }
+    }
+
+    private suspend fun fetchShipGalleryFromNetwork(shipName: String): ShipGallery = withContext(Dispatchers.IO) {
         Log.d(TAG, "fetchShipGallery START for: $shipName")
         
         val url = buildWikiUrl(shipName)
@@ -392,16 +719,9 @@ class ShipRepository @Inject constructor(
                 // 【关键修复】确保去重后的 Illustrations 作为最终参考，避免后方 mapping 错位
                 val uniqueIllustrations = illustrations.distinctBy { it.second }
 
-                // 2. 抓取隐藏图层里的所有 Q版小人 候选列表
-                val chibiCandidates = mutableListOf<Pair<String, String>>()
-                doc.select(".data-container img, .qchar-container img, .qchar-figure img").forEach { img ->
-                    val alt = img.attr("alt").ifEmpty { img.attr("title") }.trim()
-                    val src = formatUrl(img.attr("src").ifEmpty { img.attr("data-src") })
-                    if (src.endsWith(".png")) {
-                        chibiCandidates.add(Pair(alt, src))
-                    }
-                }
-                
+                // 2. 抓取隐藏图层里的所有 Q版小人 候选列表（与 fetchVoices 共用解析逻辑）
+                val chibiCandidates = collectChibiCandidates(doc)
+
                 val defaultChibiUrl = chibiCandidates.firstOrNull()?.second ?: extractFigureUrl(doc)
 
                 // 3. 严格复刻 js 的匹配逻辑，保证小人数据条目与大立绘 1:1 对等
@@ -431,10 +751,37 @@ class ShipRepository @Inject constructor(
 
                 Log.d(TAG, "fetchShipGallery END: Found ${uniqueIllustrations.size} portraits and mapped ${finalFigures.size} chibis")
 
+                // 立绘 tab 若是 wiki 的通用"换装N"标签，替换为真实皮肤名。
+                // 真实名来自同页语音表：首表/未命名表 = 默认装扮，换装N = 第 N 张
+                // 实名表（【誓约】/xxx.改 表单独对应誓约/改造，不占换装序号）。
+                // 只有一个皮肤的舰娘（如伊404）立绘 tab 是裸的"换装"（无序号），
+                // 对应首个实名换装表
+                val voiceSkinTitles = doc.select(".table-ShipWordsTable").map { t ->
+                    var name = t.attr("data-title")
+                    if (name.isEmpty() || name == "舰船台词") name = SkinVoiceIndex.DEFAULT_NAME
+                    name
+                }
+                val skinTables = SkinVoiceIndex.classify(voiceSkinTitles)
+                val skinRenameMap = mutableMapOf<String, String>()
+                skinTables.skinSequence.forEachIndexed { idx, name ->
+                    skinRenameMap["换装${idx + 1}"] = name
+                }
+                skinTables.skinSequence.firstOrNull()?.let { skinRenameMap["换装"] = it }
+                if (skinRenameMap.isNotEmpty()) {
+                    Log.d(TAG, "皮肤名映射: $skinRenameMap")
+                }
+                val renameSkin: (String) -> String = { skinRenameMap[it] ?: it }
+                val renamedIllustrations = uniqueIllustrations.map { (name, url) ->
+                    renameSkin(name) to url
+                }
+                val renamedFigures = finalFigures.map { (name, url) ->
+                    renameSkin(name) to url
+                }
+
                 ShipGallery(
                     shipName = shipName,
-                    illustrations = uniqueIllustrations, // 将去重后的大图传入
-                    figures = finalFigures               // 将精准匹配的小人传入
+                    illustrations = renamedIllustrations,
+                    figures = renamedFigures
                 )
             },
             onFailure = { e ->
@@ -452,96 +799,30 @@ class ShipRepository @Inject constructor(
             .trim()
     }
 
-    private fun parseBlockToVoice(element: Element, skinName: String, baseScene: String, list: MutableList<VoiceLine>) {
-        val isOath = element.select("span[title*=誓约], span:contains(誓约)").isNotEmpty()
-        val finalScene = if (isOath) "$baseScene(誓约)" else baseScene
-
-        val mediaWraps = element.select(".ship_word_media_wrap")
-
-        if (mediaWraps.size >= 2) {
-            var cnText = ""
-            var jpText = ""
-            var cnAudio = ""
-            var jpAudio = ""
-
-            mediaWraps.forEach { wrap ->
-                val lang = wrap.select(".ship_word_line").attr("data-lang")
-                val text = wrap.select(".ship_word_line").text().trim()
-                var audio = wrap.select(".sm-audio-src a").attr("href")
-                if (audio.isEmpty()) {
-                    audio = wrap.select("a[href$=.mp3], a[href$=.ogg]").attr("href")
-                }
-                if (audio.startsWith("//")) audio = "https:$audio"
-                else if (audio.startsWith("/")) audio = "https://wiki.biligame.com$audio"
-
-                when (lang) {
-                    "zh" -> {
-                        cnText = text
-                        cnAudio = audio
-                    }
-                    "jp" -> {
-                        jpText = text
-                        jpAudio = audio
-                    }
-                    else -> {
-                        val isJp = detectJapaneseByText(text)
-                        if (isJp) {
-                            Log.d(TAG, "检测到未标记lang的日文文本: scene=$finalScene, text=$text")
-                            jpText = text
-                            jpAudio = audio
-                        } else if (cnAudio.isNotEmpty()) {
-                            Log.d(TAG, "检测到未标记lang的文本，已有中配，归为日配: scene=$finalScene")
-                            jpText = text
-                            jpAudio = audio
-                        } else if (jpAudio.isNotEmpty()) {
-                            Log.d(TAG, "检测到未标记lang的文本，已有日配，归为中配: scene=$finalScene")
-                            cnText = text
-                            cnAudio = audio
-                        } else {
-                            Log.w(TAG, "无法判断未标记lang的文本语言，默认归为中配: scene=$finalScene, text=$text")
-                            cnText = text
-                            cnAudio = audio
-                        }
-                    }
-                }
-            }
-
-            val dialogue = cnText.ifEmpty { jpText }
-            val cnUrl = cnAudio.ifEmpty { jpAudio }
-            val jpUrl = jpAudio.ifEmpty { cnAudio }
-
-            if (dialogue.isNotEmpty() && (cnUrl.isNotEmpty() || jpUrl.isNotEmpty())) {
-                list.add(VoiceLine(skinName, finalScene, dialogue, cnUrl, jpUrl))
-            }
-        } else {
-            val textElement = element.select(".ship_word_line").firstOrNull() ?: element
-            val rawText = textElement.text().trim()
-
-            var audio = element.select(".sm-audio-src a").attr("href")
-            if (audio.isEmpty()) {
-                audio = element.select("a[href$=.mp3], a[href$=.ogg]").attr("href")
-            }
-
-            if (rawText.isNotEmpty() && audio.isNotEmpty()) {
-                if (audio.startsWith("//")) audio = "https:$audio"
-                else if (audio.startsWith("/")) audio = "https://wiki.biligame.com$audio"
-
-                list.add(VoiceLine(skinName, finalScene, rawText, audio, audio))
-            }
-        }
-    }
-
-    private fun detectJapaneseByText(text: String): Boolean {
-        return text.any { c ->
-            c in '\u3040'..'\u309F' || c in '\u30A0'..'\u30FF'
-        }
-    }
-
     suspend fun toggleFav(name: String, archiveType: String, current: Boolean) {
         shipDao.updateFavorite(name, archiveType, !current)
+        // 收藏变化影响"今日推荐舰娘"的候选池（收藏 ≥3 时只用收藏池），同步刷新小组件
+        WidgetSync.enqueueUpdate(context)
     }
 
-    suspend fun fetchCharacterInfo(shipName: String): ShipCharacterInfo = withContext(Dispatchers.IO) {
+    /**
+     * 抓取角色档案（身份/性格/关键词/持有物/发色/瞳色/萌点）。
+     * 网络失败时回落缓存；都没有则返回空对象（hasAnyInfo() == false）。
+     */
+    suspend fun fetchCharacterInfo(
+        shipName: String,
+        archiveType: String = "DOCK"
+    ): ShipCharacterInfo = withContext(Dispatchers.IO) {
+        val fresh = fetchCharacterInfoFromNetwork(shipName)
+        if (fresh.hasAnyInfo()) {
+            cacheProfile(shipName, archiveType, fresh)
+            fresh
+        } else {
+            readCachedProfile(shipName, archiveType) ?: fresh
+        }
+    }
+
+    private suspend fun fetchCharacterInfoFromNetwork(shipName: String): ShipCharacterInfo = withContext(Dispatchers.IO) {
         val url = buildWikiUrl(shipName)
         
         Log.d(TAG, "Fetching character info from: $url")
@@ -730,9 +1011,11 @@ class ShipRepository @Inject constructor(
             val dbStart = System.currentTimeMillis()
             shipDao.upsertShips(students)
             // 仅删除指定档案类型中不在新列表的记录
-            shipDao.deleteOldShipsByArchiveType(ArchiveType.STUDENT.name, students.map { it.name })
+            shipDao.deleteStaleShips(ArchiveType.STUDENT.name, students.map { it.name })
             val dbDuration = System.currentTimeMillis() - dbStart
             Log.d(TAG, "DB upsert completed in ${dbDuration}ms, ${students.size} students")
+            // 同 DOCK：备份恢复时若名录尚未建立，誓约在此补写
+            applyPendingOathRestore()
 
             val totalDuration = System.currentTimeMillis() - startTime
             Log.d(TAG, "refreshStudentsFromGamekee SUCCESS: total=${totalDuration}ms, students=${students.size}")

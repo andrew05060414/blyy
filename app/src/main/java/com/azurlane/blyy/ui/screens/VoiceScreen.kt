@@ -37,7 +37,6 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ShaderBrush
@@ -64,18 +63,22 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.azurlane.blyy.data.local.PlayLaterItem
 import com.azurlane.blyy.data.model.VoiceLanguage
 import com.azurlane.blyy.data.model.VoiceLine
 import com.azurlane.blyy.ui.components.BlyyBottomSheet
+import com.azurlane.blyy.ui.components.BlyyEmptyState
 import com.azurlane.blyy.ui.components.BlyyErrorState
-import com.azurlane.blyy.ui.components.BlyyLoadingState
 import com.azurlane.blyy.ui.components.BlyyPanel
+import com.azurlane.blyy.ui.components.BlyySkeletonList
 import com.azurlane.blyy.ui.components.BlyySpeechBubble
 import com.azurlane.blyy.ui.components.BlyyTopBar
+import com.azurlane.blyy.ui.components.VoiceCardPreviewOverlay
 import com.azurlane.blyy.ui.theme.LocalUiStyle
 import com.azurlane.blyy.ui.theme.isCommandCenter
 import com.azurlane.blyy.ui.theme.*
+import com.azurlane.blyy.viewmodel.ArchiveType
 import com.azurlane.blyy.viewmodel.PlayerUiState
 import com.azurlane.blyy.viewmodel.PlayerViewModel
 import com.azurlane.blyy.viewmodel.PlayMode
@@ -87,7 +90,13 @@ import com.azurlane.blyy.ui.components.BlyyHaptic
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import com.azurlane.blyy.util.MediaDownloader
+import com.azurlane.blyy.util.CustomAvatarManager
+import com.azurlane.blyy.util.LocalAvatarResolver
+import com.azurlane.blyy.util.share.VoiceCardComposer
+import com.azurlane.blyy.util.share.VoiceCardHtmlComposer
+import com.azurlane.blyy.util.share.VoiceShareLauncher
 import org.intellij.lang.annotations.Language
+import java.io.File
 import java.util.Locale
 import kotlin.math.roundToInt
 private object VoiceScreenConfig {
@@ -97,6 +106,20 @@ private object VoiceScreenConfig {
     val CollapsedVisibleWidth = 56.dp
 }
 
+/**
+ * 已生成、待分享的 HTML 台词语音卡。
+ *
+ * 单独抽一个不可变状态而不是三个分散的 `remember`：预览浮层里的 WebView 以 [file] 为准，
+ * 任一字段变化都必须整体替换，否则会读到上一句台词的正文/场景。
+ */
+private data class VoiceCardPreviewState(
+    val file: File,
+    val shipName: String,
+    val scene: String,
+    val dialogue: String,
+    val hasAudio: Boolean
+)
+
 @UnstableApi
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
@@ -104,6 +127,7 @@ fun VoiceScreen(
     onBack: () -> Unit,
     sharedTransitionScope: SharedTransitionScope,
     animatedContentScope: AnimatedContentScope,
+    onOpenDetail: (String, String) -> Unit = { _, _ -> },
     voiceViewModel: VoiceViewModel = hiltViewModel(),
     playerViewModel: PlayerViewModel = hiltViewModel(),
 ) {
@@ -117,6 +141,7 @@ fun VoiceScreen(
         onVoiceIntent = voiceViewModel::onIntent,
         playerViewModel = playerViewModel,
         onBack = onBack,
+        onOpenDetail = onOpenDetail,
         sharedTransitionScope = sharedTransitionScope,
         animatedContentScope = animatedContentScope,
         playbackError = playbackError,
@@ -134,6 +159,7 @@ fun VoiceScreenContent(
     onVoiceIntent: (VoiceIntent) -> Unit,
     playerViewModel: PlayerViewModel,
     onBack: () -> Unit,
+    onOpenDetail: (String, String) -> Unit = { _, _ -> },
     sharedTransitionScope: SharedTransitionScope,
     animatedContentScope: AnimatedContentScope,
     playbackError: String?,
@@ -144,8 +170,41 @@ fun VoiceScreenContent(
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
-    // 啾信功能仅使用网络加载获取的头像
-    val effectiveAvatarUrl = voiceState.avatarUrl
+    // 头像解析链与船坞列表完全一致：自定义头像 > 本地高清 assets（誓约优先 _h 婚皮）> 网络 URL。
+    // 以前这里直接用 voiceState.avatarUrl，导致从船坞点进来明明有本地图，语音页却一直拉网页图。
+    // 档案类型由 ViewModel 直接给出（DOCK / STUDENT / AZUR），
+    // 不再靠"有没有 studentLink"猜——星原档案也有 link，猜法会把它误判成 DOCK
+    val archiveType = voiceState.archiveType
+    val avatarRevision by CustomAvatarManager.revision.collectAsStateWithLifecycle()
+    val effectiveAvatarUrl = remember(
+        voiceState.shipName,
+        voiceState.avatarUrl,
+        archiveType,
+        voiceState.isOathed,
+        avatarRevision
+    ) {
+        val localFirst = LocalAvatarResolver.resolveOrDefault(
+            context = context,
+            shipName = voiceState.shipName,
+            archiveType = archiveType,
+            isOathed = voiceState.isOathed,
+            networkUrl = voiceState.avatarUrl
+        )
+        CustomAvatarManager.resolveOrDefault(context, voiceState.shipName, archiveType, localFirst)
+    }
+    // 自定义头像是"同路径覆盖写"，必须把 lastModified 组进内存缓存键，否则换头像后仍显示旧图
+    val customAvatarFile = remember(voiceState.shipName, archiveType, avatarRevision) {
+        CustomAvatarManager.resolveFile(context, voiceState.shipName, archiveType)
+    }
+    val avatarRequest = remember(effectiveAvatarUrl, customAvatarFile?.lastModified()) {
+        ImageRequest.Builder(context)
+            .data(effectiveAvatarUrl)
+            .apply {
+                customAvatarFile?.let { memoryCacheKey("${it.absolutePath}#rev${it.lastModified()}") }
+            }
+            .crossfade(true)
+            .build()
+    }
 
     LaunchedEffect(playbackError) {
         playbackError?.let {
@@ -198,9 +257,193 @@ fun VoiceScreenContent(
     }
     
     fun shareVoice(voice: VoiceLine) {
-        val shareText = "${voice.dialogue}\n\n音频链接: ${voice.audioUrl}"
+        // 必须取**当前语言分支**的地址：旧实现写死 voice.audioUrl（= audioUrlCn），
+        // 用户在日配模式下复制到的是中配链接，贴出去听到的是另一条语音
+        val activeUrl = voice.getActiveAudioUrl(voiceState.voiceLanguage)
+        if (activeUrl.isBlank()) {
+            Toast.makeText(context, "该台词没有可用的语音链接", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val shareText = "${voice.dialogue}\n\n音频链接: $activeUrl"
         clipboardManager.setText(AnnotatedString(shareText))
         Toast.makeText(context, "链接已复制", Toast.LENGTH_SHORT).show()
+    }
+
+    /**
+     * 分享台词卡（图片 / 图片+语音）。
+     *
+     * 旧「分享」只把文本写进剪贴板；这里改成系统分享面板。
+     * 卡片在 IO 线程合成（1080×1440），生成失败、语音降级、无可用分享应用都给出**具体**提示，
+     * 不再用一句"没有可用的分享应用"糊掉所有失败原因。
+     *
+     * in-flight 守卫：合成 + 下载语音可长达数秒，期间二次点击会弹出两个分享面板
+     * 并重复生成 6 MB 位图，直接忽略。
+     */
+    var shareCardInFlight by remember { mutableStateOf(false) }
+    fun shareVoiceCard(voice: VoiceLine, withAudio: Boolean) {
+        if (shareCardInFlight) return
+        shareCardInFlight = true
+        scope.launch {
+            try {
+                Toast.makeText(context, "正在生成台词卡…", Toast.LENGTH_SHORT).show()
+                val card = VoiceCardComposer.compose(
+                    context = context,
+                    shipName = voiceState.shipName,
+                    dialogue = voice.dialogue,
+                    sceneLabel = voice.scene,
+                    avatarUrl = effectiveAvatarUrl
+                )
+                if (card == null) {
+                    Toast.makeText(context, "台词卡生成失败（内存不足或图片异常），请重试", Toast.LENGTH_LONG).show()
+                    return@launch
+                }
+
+                val audioUrl = voice.getActiveAudioUrl(voiceState.voiceLanguage)
+                val result = if (withAudio) {
+                    VoiceShareLauncher.shareCardWithAudio(
+                        context = context,
+                        card = card,
+                        audioUrl = audioUrl,
+                        shipName = voiceState.shipName,
+                        sceneName = voice.scene
+                    )
+                } else {
+                    VoiceShareLauncher.shareCard(context, card, voiceState.shipName)
+                }
+
+                when (result) {
+                    is VoiceShareLauncher.ShareResult.Success ->
+                        VoiceShareLauncher.pruneAudioCache(context)
+
+                    // 降级分享（只发图）同样已经消耗过一次音频缓存，顺手清一把
+                    is VoiceShareLauncher.ShareResult.AudioSkipped -> {
+                        VoiceShareLauncher.pruneAudioCache(context)
+                        Toast.makeText(context, result.message, Toast.LENGTH_LONG).show()
+                    }
+
+                    // 无分享目标的兜底：已落盘到 Download/BLYY，音频缓存同样可能已产生
+                    is VoiceShareLauncher.ShareResult.SavedLocally -> {
+                        VoiceShareLauncher.pruneAudioCache(context)
+                        Toast.makeText(context, result.message, Toast.LENGTH_LONG).show()
+                    }
+
+                    is VoiceShareLauncher.ShareResult.Failed ->
+                        Toast.makeText(context, result.message, Toast.LENGTH_LONG).show()
+                }
+            } catch (c: kotlinx.coroutines.CancellationException) {
+                // 离开页面导致的取消不是"分享失败"：原样抛出，不弹 Toast
+                throw c
+            } catch (t: Throwable) {
+                // 合成/落盘里任何未预期异常都不该把整屏带走（此前 finally 只复位 flag，
+                // 异常会一路冒到 Compose 的协程，宿主 Scope 直接崩）
+                Toast.makeText(context, "分享失败：${t.message ?: t.javaClass.simpleName}", Toast.LENGTH_LONG).show()
+            } finally {
+                shareCardInFlight = false
+            }
+        }
+    }
+
+    /**
+     * 生成 HTML 台词语音卡 → 弹预览（可当场试听）→ 保存 / 分享。
+     *
+     * 与图片版共用 [shareCardInFlight] 守卫：两者都要下载同一条语音、写同一批缓存，
+     * 并发触发会互相删掉对方刚下好的临时文件。
+     */
+    var voiceCardPreview by remember { mutableStateOf<VoiceCardPreviewState?>(null) }
+
+    // 保存/分享的在途标记：两者都可能落盘上百 KB 或拉起 Chooser，
+    // 连点会在 Downloads 里留下多份同名卡片（MediaStore 还会追加 " (1)"）
+    var voiceCardBusy by remember { mutableStateOf(false) }
+
+    fun shareVoiceCardHtml(voice: VoiceLine) {
+        if (shareCardInFlight) return
+        shareCardInFlight = true
+        scope.launch {
+            try {
+                Toast.makeText(context, "正在生成台词语音卡…", Toast.LENGTH_SHORT).show()
+                // 预览里的播放器是独立 WebView，和 App 播放器不共享音频焦点：
+                // 不先停掉正在播的语音，试听时会两条音轨叠在一起
+                if (playerState.isPlaying) playerViewModel.playOrPause()
+                // 全局序号（收藏置顶后仍按当前列表顺序），做成卡片右上角的档案编号
+                val lineNo = (voiceIndexMap[voice] ?: -1) + 1
+                val serial = if (lineNo > 0) {
+                    "NO. " + lineNo.toString().padStart(2, '0') + " / " + voiceState.voices.size
+                } else ""
+                val output = VoiceCardHtmlComposer.compose(
+                    context = context,
+                    shipName = voiceState.shipName,
+                    sceneLabel = voice.scene,
+                    dialogue = voice.dialogue,
+                    serial = serial,
+                    avatarUrl = effectiveAvatarUrl,
+                    audioUrl = voice.getActiveAudioUrl(voiceState.voiceLanguage)
+                )
+                if (output == null) {
+                    Toast.makeText(context, "语音卡生成失败，请重试", Toast.LENGTH_LONG).show()
+                    return@launch
+                }
+                voiceCardBusy = false
+                voiceCardPreview = VoiceCardPreviewState(
+                    file = output.file,
+                    shipName = voiceState.shipName,
+                    scene = voice.scene,
+                    dialogue = voice.dialogue,
+                    hasAudio = output.hasAudio
+                )
+                if (!output.hasAudio) {
+                    // 卡片照出，只是没有声：如实说明，不让用户对着禁用的播放键猜
+                    Toast.makeText(context, "该台词没有语音地址，卡片仍可分享", Toast.LENGTH_LONG).show()
+                }
+            } catch (c: kotlinx.coroutines.CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                Toast.makeText(context, "语音卡生成失败：${t.message ?: t.javaClass.simpleName}", Toast.LENGTH_LONG).show()
+            } finally {
+                shareCardInFlight = false
+            }
+        }
+    }
+
+    /** HTML 卡分享/保存结果 → 统一收口成 Toast + 关预览 */
+    fun finishHtmlCard(result: VoiceShareLauncher.ShareResult) {
+        // 无论结果如何都要解除在途态，否则降级提示（AudioSkipped/Failed）之后
+        // 两个按钮会永久停在"处理中"
+        voiceCardBusy = false
+        when (result) {
+            is VoiceShareLauncher.ShareResult.Success -> voiceCardPreview = null
+            is VoiceShareLauncher.ShareResult.SavedLocally -> {
+                voiceCardPreview = null
+                Toast.makeText(context, result.message, Toast.LENGTH_LONG).show()
+            }
+            is VoiceShareLauncher.ShareResult.AudioSkipped ->
+                Toast.makeText(context, result.message, Toast.LENGTH_LONG).show()
+            is VoiceShareLauncher.ShareResult.Failed ->
+                Toast.makeText(context, result.message, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    /**
+     * 保存/分享的公共入口：在途守卫 + 异常兜底。
+     *
+     * 任何异常都必须落到 [finishHtmlCard]，否则 [voiceCardBusy] 停在 true，
+     * 两个按钮永久禁用（浮层只能关掉重开）。
+     */
+    fun launchCardAction(action: suspend () -> VoiceShareLauncher.ShareResult) {
+        if (voiceCardBusy) return
+        voiceCardBusy = true
+        scope.launch {
+            val result = try {
+                action()
+            } catch (c: kotlinx.coroutines.CancellationException) {
+                voiceCardBusy = false
+                throw c
+            } catch (t: Throwable) {
+                VoiceShareLauncher.ShareResult.Failed(
+                    "操作失败：${t.message ?: t.javaClass.simpleName}"
+                )
+            }
+            finishHtmlCard(result)
+        }
     }
     
     fun toggleFavorite(voice: VoiceLine) {
@@ -228,7 +471,7 @@ fun VoiceScreenContent(
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        AnimatedBackground(avatarUrl = effectiveAvatarUrl)
+        AnimatedBackground(avatarModel = avatarRequest.takeIf { effectiveAvatarUrl.isNotEmpty() })
 
         Scaffold(
             containerColor = Color.Transparent,
@@ -237,7 +480,10 @@ fun VoiceScreenContent(
                 VoiceTopBar(
                     title = voiceState.shipName,
                     onBack = onBack,
-                    scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
+                    scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior(),
+                    onOpenDetail = {
+                        onOpenDetail(voiceState.shipName, voiceState.archiveType)
+                    }
                 )
             },
             bottomBar = {
@@ -260,41 +506,89 @@ fun VoiceScreenContent(
                     BlyyErrorState(
                         message = voiceState.error,
                         onRetry = {
-                            if (voiceState.studentLink.isNotEmpty()) {
-                                onVoiceIntent(
+                            when (voiceState.archiveType) {
+                                ArchiveType.STUDENT.name -> onVoiceIntent(
                                     VoiceIntent.LoadStudentVoices(
                                         voiceState.shipName,
                                         voiceState.avatarUrl,
-                                        voiceState.studentLink
+                                        voiceState.entryUrl
                                     )
                                 )
-                            } else {
-                                onVoiceIntent(VoiceIntent.LoadVoices(voiceState.shipName, voiceState.avatarUrl))
+                                ArchiveType.AZUR.name -> onVoiceIntent(
+                                    VoiceIntent.LoadAzurVoices(
+                                        voiceState.shipName,
+                                        voiceState.avatarUrl,
+                                        voiceState.entryUrl
+                                    )
+                                )
+                                else -> onVoiceIntent(
+                                    VoiceIntent.LoadVoices(voiceState.shipName, voiceState.avatarUrl)
+                                )
+                            }
+                        }
+                    )
+                }
+            } else if (voiceState.voices.isEmpty() && voiceState.emptyResult) {
+                // 加载成功、源站没有这个条目的语音（奇波等）——中性空态，不是故障。
+                // 之前这里走的是"错误 + 重试"，用户会以为是网络问题，反复重试也不会有结果。
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(top = innerPadding.calculateTopPadding()),
+                    contentAlignment = Alignment.Center
+                ) {
+                    BlyyEmptyState(
+                        icon = Icons.Rounded.MusicOff,
+                        title = "暂无语音资料",
+                        description = "源站未收录该条目的语音，可稍后刷新或前往对应 Wiki 查看",
+                        actionLabel = "刷新试试",
+                        onAction = {
+                            when (voiceState.archiveType) {
+                                ArchiveType.STUDENT.name -> onVoiceIntent(
+                                    VoiceIntent.LoadStudentVoices(
+                                        voiceState.shipName, voiceState.avatarUrl, voiceState.entryUrl
+                                    )
+                                )
+                                ArchiveType.AZUR.name -> onVoiceIntent(
+                                    VoiceIntent.LoadAzurVoices(
+                                        voiceState.shipName, voiceState.avatarUrl, voiceState.entryUrl
+                                    )
+                                )
+                                else -> onVoiceIntent(
+                                    VoiceIntent.LoadVoices(voiceState.shipName, voiceState.avatarUrl)
+                                )
                             }
                         }
                     )
                 }
             } else if (voiceState.isLoading && voiceState.voices.isEmpty()) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(AppSpacing.Md)
-                    ) {
-                        BlyyLoadingState()
-                        // 重试状态提示
-                        if (voiceState.isRetrying) {
-                            Text(
-                                text = "正在重试加载... (${voiceState.retryCount}/3)",
-                                style = AppTypography.BodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        } else if (voiceState.isCacheHit) {
-                            Text(
-                                text = "从缓存加载",
-                                style = AppTypography.LabelSmall,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
+                // 骨架屏 — 语音列表为行式条目，骨架形态与真实列表同构；
+                // 重试/缓存命中状态提示叠在骨架底部
+                Box(modifier = Modifier.fillMaxSize()) {
+                    BlyySkeletonList(
+                        itemCount = 8,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(top = innerPadding.calculateTopPadding())
+                    )
+                    if (voiceState.isRetrying) {
+                        Text(
+                            text = "正在重试加载... (${voiceState.retryCount}/3)",
+                            style = AppTypography.BodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(AppSpacing.Lg)
+                        )
+                    } else if (voiceState.isCacheHit) {
+                        Text(
+                            text = "从缓存加载",
+                            style = AppTypography.LabelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(AppSpacing.Lg)
+                        )
                     }
                 }
             } else {
@@ -307,7 +601,7 @@ fun VoiceScreenContent(
                     item {
                         ShipHeader(
                             state = voiceState,
-                            effectiveAvatarUrl = effectiveAvatarUrl,
+                            avatarModel = avatarRequest,
                             sharedTransitionScope = sharedTransitionScope,
                             animatedContentScope = animatedContentScope
                         )
@@ -335,23 +629,44 @@ fun VoiceScreenContent(
                             SkinHeader(skinName)
                         }
 
-                        itemsIndexed(skinVoices, key = { i, _ -> skinKeys[i] }) { _, voice ->
+                        itemsIndexed(
+                            skinVoices,
+                            key = { i, _ -> skinKeys[i] },
+                            contentType = { _, _ -> "VoiceItemRow" }
+                        ) { _, voice ->
                             val globalIndex = voiceIndexMap[voice] ?: -1
-                            val isCurrent = playerState.currentMediaItem?.mediaId == voice.audioUrlCn || 
+                            val isCurrent = playerState.currentMediaItem?.mediaId == voice.audioUrlCn ||
                             playerState.currentMediaItem?.mediaId == voice.audioUrlJp
                             val isPlaying = isCurrent && playerState.isPlaying
                             val isFavorite = voice.audioUrlCn in favorites || voice.audioUrlJp in favorites
+
+                            // 行级回调按 voice 记忆：播放进度每秒 tick 会引发本屏重组，
+                            // 未记忆时 5 个新 lambda 会导致所有可见行跟着重组（与 HomeScreen 行处理一致）
+                            val onAddToPlayLater = remember(voice) { { addToPlayLater(voice) } }
+                            val onDownloadClick = remember(voice) { { downloadVoice(voice) } }
+                            val onFavoriteClick = remember(voice) { { toggleFavorite(voice) } }
+                            val onShareClick = remember(voice) { { shareVoice(voice) } }
+                            val onShareCardClick = remember(voice) { { shareVoiceCard(voice, withAudio = false) } }
+                            val onShareCardAudioClick = remember(voice) { { shareVoiceCard(voice, withAudio = true) } }
+                            val onShareCardHtmlClick = remember(voice) { { shareVoiceCardHtml(voice) } }
+                            val onRowClick = remember(voice, globalIndex, playerState.playMode) {
+                                { onVoiceIntent(VoiceIntent.PlayVoiceAtIndex(globalIndex, playerState.playMode)) }
+                            }
 
                             VoiceItemRow(
                                 voice = voice,
                                 isCurrent = isCurrent,
                                 isPlaying = isPlaying,
                                 isFavorite = isFavorite,
-                                onAddToPlayLater = { addToPlayLater(voice) },
-                                onClick = { onVoiceIntent(VoiceIntent.PlayVoiceAtIndex(globalIndex, playerState.playMode)) },
-                                onDownloadClick = { downloadVoice(voice) },
-                                onFavoriteClick = { toggleFavorite(voice) },
-                                onShareClick = { shareVoice(voice) }
+                                onAddToPlayLater = onAddToPlayLater,
+                                onClick = onRowClick,
+                                onDownloadClick = onDownloadClick,
+                                onFavoriteClick = onFavoriteClick,
+                                onShareClick = onShareClick,
+                                // 这两个回调曾经漏传 → 菜单项走默认空实现，点了没反应
+                                onShareCardClick = onShareCardClick,
+                                onShareCardAudioClick = onShareCardAudioClick,
+                                onShareCardHtmlClick = onShareCardHtmlClick
                             )
                         }
                     }
@@ -369,6 +684,38 @@ fun VoiceScreenContent(
                     onRandomPlay = { onVoiceIntent(VoiceIntent.PlayRandomVoice(voiceState.currentVoiceIndex)) }
                 )
             }
+        }
+
+        // 台词语音卡预览：浮层面板里当场试听（语音取自原站，需联网），再决定分享或落盘。
+        // 必须是根 Box 的最后一个子节点，才能盖住 Scaffold 的底栏与悬浮小人。
+        voiceCardPreview?.let { preview ->
+            VoiceCardPreviewOverlay(
+                htmlFile = preview.file,
+                hasAudio = preview.hasAudio,
+                busy = voiceCardBusy,
+                onDismiss = { if (!voiceCardBusy) voiceCardPreview = null },
+                onSave = {
+                    launchCardAction {
+                        VoiceShareLauncher.saveHtmlCard(
+                            context = context,
+                            card = preview.file,
+                            shipName = preview.shipName,
+                            sceneName = preview.scene
+                        )
+                    }
+                },
+                onShare = {
+                    launchCardAction {
+                        VoiceShareLauncher.shareHtmlCard(
+                            context = context,
+                            card = preview.file,
+                            shipName = preview.shipName,
+                            dialogue = preview.dialogue,
+                            sceneName = preview.scene
+                        )
+                    }
+                }
+            )
         }
     }
 }
@@ -417,11 +764,12 @@ private fun VoiceLanguageSwitch(
                 .then(
                     if (isSelected) {
                         Modifier
-                            .shadow(
+                            .blyyDepthShadow(
                                 elevation = AppSpacing.Elevation.Sm,
                                 shape = buttonShape,
-                                ambientColor = primary.copy(alpha = 0.18f),
-                                spotColor = primary.copy(alpha = 0.25f)
+                                // 选中态主色氛围光 — 环境光与直射光均染主色
+                                spotColor = primary.copy(alpha = 0.25f),
+                                ambientColor = primary.copy(alpha = 0.18f)
                             )
                             .background(
                                 brush = Brush.linearGradient(
@@ -500,7 +848,7 @@ private fun VoiceLanguageSwitch(
 
 
 @Composable
-private fun AnimatedBackground(avatarUrl: String) {
+private fun AnimatedBackground(avatarModel: Any?) {
     val isDark = LocalIsDark.current
     
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -527,9 +875,9 @@ private fun AnimatedBackground(avatarUrl: String) {
                     )
             )
             
-            if (avatarUrl.isNotEmpty()) {
+            if (avatarModel != null) {
                 AsyncImage(
-                    model = avatarUrl,
+                    model = avatarModel,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
@@ -538,27 +886,30 @@ private fun AnimatedBackground(avatarUrl: String) {
                 )
                 
                 val surfaceContainer = MaterialTheme.colorScheme.surfaceContainer
+                // 渐变 Brush 提升为 remember：AGSL 着色器 Canvas 以 30fps 驱动重绘，
+                // drawBehind 内每帧新建 Brush + 4 个 Color copy 会造成持续 GC 压力
+                val overlayBrush = remember(isDark, surfaceContainer) {
+                    Brush.verticalGradient(
+                        colors = if (isDark) {
+                            listOf(
+                                Color.Black.copy(alpha = 0.2f),
+                                Color.Black.copy(alpha = 0.4f),
+                                surfaceContainer.copy(alpha = 0.7f)
+                            )
+                        } else {
+                            listOf(
+                                Color.White.copy(alpha = 0.1f),
+                                Color.White.copy(alpha = 0.3f),
+                                surfaceContainer.copy(alpha = 0.6f)
+                            )
+                        }
+                    )
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .drawBehind {
-                            drawRect(
-                                brush = Brush.verticalGradient(
-                                    colors = if (isDark) {
-                                        listOf(
-                                            Color.Black.copy(alpha = 0.2f),
-                                            Color.Black.copy(alpha = 0.4f),
-                                            surfaceContainer.copy(alpha = 0.7f)
-                                        )
-                                    } else {
-                                        listOf(
-                                            Color.White.copy(alpha = 0.1f),
-                                            Color.White.copy(alpha = 0.3f),
-                                            surfaceContainer.copy(alpha = 0.6f)
-                                        )
-                                    }
-                                )
-                            )
+                            drawRect(brush = overlayBrush)
                         }
                 )
             }
@@ -585,7 +936,7 @@ private fun AnimatedBackground(avatarUrl: String) {
 @Composable
 private fun ShipHeader(
     state: VoiceViewState,
-    effectiveAvatarUrl: String,
+    avatarModel: Any,
     sharedTransitionScope: SharedTransitionScope,
     animatedContentScope: AnimatedContentScope
 ) {
@@ -620,7 +971,7 @@ private fun ShipHeader(
             shape = CircleShape
         ) {
             AsyncImage(
-                model = effectiveAvatarUrl,
+                model = avatarModel,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
@@ -702,7 +1053,10 @@ private fun VoiceItemRow(
     onClick: () -> Unit,
     onDownloadClick: () -> Unit,
     onFavoriteClick: () -> Unit,
-    onShareClick: () -> Unit
+    onShareClick: () -> Unit,
+    onShareCardClick: () -> Unit = {},
+    onShareCardAudioClick: () -> Unit = {},
+    onShareCardHtmlClick: () -> Unit = {}
 ) {
     val haptic = rememberBlyyHaptics()
     var showMenu by remember { mutableStateOf(false) }
@@ -871,12 +1225,75 @@ private fun VoiceItemRow(
                             tint = MaterialTheme.colorScheme.outline
                         )
                         Spacer(modifier = Modifier.width(AppSpacing.Sm))
-                        Text("分享链接", style = AppTypography.BodyMedium)
+                        Text("复制台词链接", style = AppTypography.BodyMedium)
                     }
                 },
                 onClick = {
                     showMenu = false
                     onShareClick()
+                }
+            )
+            // 主推形态：单文件 HTML 卡片（头像内嵌、语音走链接），转发出去点开就能听
+            DropdownMenuItem(
+                text = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            modifier = Modifier.size(AppSpacing.Icon.Md),
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(modifier = Modifier.width(AppSpacing.Sm))
+                        Column {
+                            Text("台词语音卡", style = AppTypography.BodyMedium)
+                            Text(
+                                "自带播放按钮 · 轻量网页",
+                                style = AppTypography.LabelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                },
+                onClick = {
+                    showMenu = false
+                    onShareCardHtmlClick()
+                }
+            )
+            // 兼容形态：图片可直接发到聊天/动态；带语音的版本走 ACTION_SEND_MULTIPLE
+            DropdownMenuItem(
+                text = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.Rounded.Image,
+                            contentDescription = null,
+                            modifier = Modifier.size(AppSpacing.Icon.Md),
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(modifier = Modifier.width(AppSpacing.Sm))
+                        Text("台词卡图片", style = AppTypography.BodyMedium)
+                    }
+                },
+                onClick = {
+                    showMenu = false
+                    onShareCardClick()
+                }
+            )
+            DropdownMenuItem(
+                text = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.Rounded.GraphicEq,
+                            contentDescription = null,
+                            modifier = Modifier.size(AppSpacing.Icon.Md),
+                            tint = MaterialTheme.colorScheme.secondary
+                        )
+                        Spacer(modifier = Modifier.width(AppSpacing.Sm))
+                        Text("卡片 + 语音文件", style = AppTypography.BodyMedium)
+                    }
+                },
+                onClick = {
+                    showMenu = false
+                    onShareCardAudioClick()
                 }
             )
         }
@@ -886,11 +1303,25 @@ private fun VoiceItemRow(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun VoiceTopBar(title: String, onBack: () -> Unit, scrollBehavior: TopAppBarScrollBehavior) {
+private fun VoiceTopBar(
+    title: String,
+    onBack: () -> Unit,
+    scrollBehavior: TopAppBarScrollBehavior,
+    onOpenDetail: () -> Unit = {}
+) {
     BlyyTopBar(
         title = title,
         subtitle = "语音档案",
-        onBackClick = onBack
+        onBackClick = onBack,
+        actions = {
+            IconButton(onClick = onOpenDetail) {
+                Icon(
+                    imageVector = Icons.Rounded.Description,
+                    contentDescription = "舰娘档案",
+                    tint = MaterialTheme.colorScheme.onSurface
+                )
+            }
+        }
     )
 }
 
@@ -945,7 +1376,7 @@ private fun DraggableFigure(
     
     val alpha by animateFloatAsState(
         targetValue = if (isDragging) 0.7f else 1f,
-        animationSpec = tween(250),
+        animationSpec = tween(AppAnimation.Duration.Medium),
         label = "FigureAlpha"
     )
 

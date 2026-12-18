@@ -34,6 +34,59 @@
         android:resizeable="true"
         android:anyDensity="true" />
 
+    <!-- 分享目标可见性（Android 11+ package visibility）：
+         台词卡分享前需 queryIntentActivities 探测有无应用可接 ACTION_SEND/SEND_MULTIPLE，
+         无目标时降级为保存到本地（Download/BLYY），避免弹出系统的"没有应用可执行此操作"空面板。
+
+         ⚠️ 查询里的 mimeType 必须逐个列全：`*/*` 只匹配「声明了 */* 的应用」，
+         声明 `image/*` 或 `text/html` 的应用**不会**被 `*/*` 查询命中。
+         ⚠️ 通配符（`text/*`、`image/*`）也必须在 queries 里单独声明：
+         package visibility 是**按查询条件**过滤的，未声明的通配符查出来同样是空列表——
+         台词语音卡用 `text/*` 探测接收方（微信/QQ 只声明 text/plain），
+         漏掉这条会让"明明能发出去"被判成无目标。 -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.SEND" />
+            <data android:mimeType="*/*" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.SEND" />
+            <data android:mimeType="image/*" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.SEND" />
+            <data android:mimeType="audio/*" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.SEND" />
+            <data android:mimeType="text/*" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.SEND" />
+            <data android:mimeType="text/plain" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.SEND" />
+            <data android:mimeType="text/html" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.SEND_MULTIPLE" />
+            <data android:mimeType="*/*" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.SEND_MULTIPLE" />
+            <data android:mimeType="image/*" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.SEND_MULTIPLE" />
+            <data android:mimeType="audio/*" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.SEND_MULTIPLE" />
+            <data android:mimeType="text/*" />
+        </intent>
+    </queries>
+
     <application
         android:name="com.azurlane.blyy.MyApplication"
         android:allowBackup="true"
@@ -45,20 +98,41 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.Blyy"
         android:hardwareAccelerated="true"
+        android:largeHeap="true"
         android:networkSecurityConfig="@xml/network_security_config"
         android:requestLegacyExternalStorage="true"
         android:enableOnBackInvokedCallback="true"
         tools:targetApi="33">
 
+        <!-- Shizuku：授权与 UserService 绑定所需的 ContentProvider（由 Shizuku API 提供） -->
+        <provider
+            android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="${applicationId}.shizuku"
+            android:enabled="true"
+            android:exported="true"
+            android:multiprocess="false"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+
         <activity
             android:name="com.azurlane.blyy.MainActivity"
             android:exported="true"
+            android:launchMode="singleTop"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize"
             android:windowSoftInputMode="adjustResize"
             android:theme="@style/Theme.Blyy">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- blyy://voice/{shipName} deeplink：桌面小组件/通知/外部链接直达语音页
+                 （AppRoot 的 navDeepLink 早已声明，此前缺 manifest filter 一直无法从外部触达） -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="blyy"
+                    android:host="voice" />
             </intent-filter>
         </activity>
 
@@ -94,6 +168,57 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="companion_overlay" />
         </service>
+
+        <!-- 桌面小组件：秘书舰问候（4x2，头像/台词/换人/悬浮窗开关） -->
+        <receiver
+            android:name=".widget.SecretaryGreetingWidgetReceiver"
+            android:exported="false"
+            android:label="@string/secretary_greeting_widget_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/secretary_greeting_widget_info" />
+        </receiver>
+
+        <!-- 桌面小组件：今日推荐舰娘（2x2，按日期确定性推荐） -->
+        <receiver
+            android:name=".widget.DailyShipWidgetReceiver"
+            android:exported="false"
+            android:label="@string/daily_ship_widget_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/daily_ship_widget_info" />
+        </receiver>
+
+        <!-- 桌面小组件：舰娘生日（4x2，今日寿星 + 近期生日，点击进生日日历页） -->
+        <receiver
+            android:name=".widget.BirthdayWidgetReceiver"
+            android:exported="false"
+            android:label="@string/birthday_widget_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/birthday_widget_info" />
+        </receiver>
+
+        <!-- 跨零点/时间与时区变化：刷新小组件（每日推荐换舰、问候语切时段、生日跨日）。
+             三者均为豁免隐式广播，manifest 注册可正常收到 -->
+        <receiver
+            android:name=".widget.WidgetDateChangeReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.DATE_CHANGED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+            </intent-filter>
+        </receiver>
 
     </application>
 

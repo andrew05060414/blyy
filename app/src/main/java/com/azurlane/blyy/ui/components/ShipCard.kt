@@ -27,7 +27,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -37,10 +36,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.azurlane.blyy.data.model.Ship
-import com.azurlane.blyy.ui.theme.AppElevation
 import com.azurlane.blyy.ui.theme.*
 import com.azurlane.blyy.ui.components.adaptiveCardShape
 
@@ -54,6 +53,12 @@ fun ShipCard(
     onWikiClick: (() -> Unit)? = null,
     onOathClick: (() -> Unit)? = null,
     onGalleryClick: (() -> Unit)? = null,
+    /**
+     * 外部长按菜单宿主（船坞等复杂场景）。非空时长按直接转交宿主展示
+     * 精致底部菜单，内置 DropdownMenu 不再弹出；null 时保持旧行为
+     * （有快捷回调则弹内置菜单，否则透传 onLongClick）。
+     */
+    onRequestContextMenu: ((Ship) -> Unit)? = null,
     /** 列表滚动等场景关闭无限动画，保障 60fps */
     decorativeAnimation: Boolean = true
 ) {
@@ -85,7 +90,7 @@ fun ShipCard(
     
     val borderAlpha by animateFloatAsState(
         targetValue = if (isPressed) 0.8f else 0.4f,
-        animationSpec = tween(150),
+        animationSpec = tween(AppAnimation.Duration.Quick),
         label = "BorderAlpha"
     )
 
@@ -94,21 +99,24 @@ fun ShipCard(
     Box(
         modifier = modifier
             .padding(AppSpacing.Padding.CardOuter)
-            .aspectRatio(0.8f)
+            // 与骨架屏 ShipCardShimmer 共用同一纵横比令牌，加载完成瞬间不再"跳一下"
+            .aspectRatio(AppSpacing.Card.AspectRatio)
             .scale(scale)
-            .shadow(
+            // V2 有色阴影规范：环境光保持全阵列统一（Depth 双色），
+            // 仅直射光（spot）允许染稀有度色（@25%）——彩色只染直射光，阵列才不花
+            .blyyDepthShadow(
                 elevation = elevation,
                 shape = cardShape,
-                ambientColor = rarityColor.copy(alpha = 0.3f),
-                spotColor = rarityColor.copy(alpha = 0.2f)
+                spotColor = rarityColor.copy(alpha = 0.25f)
             )
             .clip(cardShape)
             .border(
                 width = if (isHighRarity) 1.5.dp else 1.dp,
+                // V2 红线：普通卡片描边禁金（金色只属于誓约/传奇时刻——
+                // 传奇档的 rarityColor 本身即金色，誓约金边由 OathSpecialEffect 承载）
                 brush = Brush.linearGradient(
                     colors = listOf(
                         rarityColor.copy(alpha = borderAlpha),
-                        AppColors.Accent.Gold.copy(alpha = borderAlpha * 0.4f),
                         rarityColor.copy(alpha = borderAlpha * 0.5f)
                     )
                 ),
@@ -123,7 +131,10 @@ fun ShipCard(
                 },
                 onLongClick = {
                     hapticFeedback(BlyyHaptic.LongPress)
-                    if (onWikiClick != null || onOathClick != null || onGalleryClick != null) {
+                    val externalHost = onRequestContextMenu
+                    if (externalHost != null) {
+                        externalHost(ship)
+                    } else if (onWikiClick != null || onOathClick != null || onGalleryClick != null) {
                         showMenu = true
                     } else {
                         onLongClick()
@@ -147,6 +158,7 @@ fun ShipCard(
                 RarityAccentBar(rarityColor = rarityColor)
             }
 
+            // 底部渐晕 — 深海黑（品牌阴影同色族），黑得"深"而不"脏"，比纯黑更贴合主题
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -156,9 +168,9 @@ fun ShipCard(
                         Brush.verticalGradient(
                             colors = listOf(
                                 Color.Transparent,
-                                Color.Black.copy(alpha = 0.3f),
-                                Color.Black.copy(alpha = 0.65f),
-                                Color.Black.copy(alpha = 0.92f)
+                                AppColors.Scrim.Base.copy(alpha = 0.32f),
+                                AppColors.Scrim.Base.copy(alpha = 0.68f),
+                                AppColors.Scrim.Base.copy(alpha = 0.94f)
                             )
                         )
                     )
@@ -211,7 +223,7 @@ fun ShipCard(
                             } else {
                                 Brush.verticalGradient(
                                     colors = listOf(
-                                        Color.Black.copy(alpha = 0.25f),
+                                        AppColors.Scrim.Base.copy(alpha = 0.28f),
                                         Color.Transparent
                                     )
                                 )
@@ -227,18 +239,16 @@ fun ShipCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    // 阵营徽章 — 深海黑底保证白字对比度（稀有度色直接作底时金色/亮青达不到 AA），
+                    // 稀有度信息改由渐变描边承载，全稀有度可读且保留色彩识别
                     Surface(
                         shape = RoundedCornerShape(AppSpacing.Corner.Sm),
-                        color = rarityColor.copy(alpha = 0.55f),
+                        color = AppColors.Scrim.Base.copy(alpha = 0.66f),
                         modifier = Modifier
-                            .then(
-                                if (isHighRarity) {
-                                    Modifier.border(
-                                        width = AppSpacing.Border.Thin,
-                                        brush = rarityGradient,
-                                        shape = RoundedCornerShape(AppSpacing.Corner.Sm)
-                                    )
-                                } else Modifier
+                            .border(
+                                width = AppSpacing.Border.Thin,
+                                brush = rarityGradient,
+                                shape = RoundedCornerShape(AppSpacing.Corner.Sm)
                             )
                     ) {
                         Text(
@@ -251,10 +261,10 @@ fun ShipCard(
                             )
                         )
                     }
-                    
+
                     Surface(
                         shape = RoundedCornerShape(AppSpacing.Corner.Sm),
-                        color = Color.White.copy(alpha = 0.28f)
+                        color = AppColors.Scrim.Base.copy(alpha = 0.5f)
                     ) {
                         Text(
                             text = ship.type,
@@ -386,13 +396,53 @@ private fun ShipImage(
     contentDescription: String
 ) {
     val context = LocalContext.current
-    // 优先使用本地高清头像（誓约状态优先匹配 _h 婚皮），匹配不到时回退到网络 URL
-    val effectiveAvatar = remember(shipName, avatarUrl, archiveType, isOathed) {
-        com.azurlane.blyy.util.LocalAvatarResolver.resolveOrDefault(context, shipName, archiveType, isOathed, avatarUrl)
+    // 解析链：自定义头像（长按菜单设置）> 本地高清 assets（誓约状态优先 _h 婚皮）> 网络 URL。
+    // revision 纳入 remember key：应用/移除自定义头像后所有卡片立即重组刷新
+    val avatarRevision by com.azurlane.blyy.util.CustomAvatarManager.revision.collectAsStateWithLifecycle()
+    val effectiveAvatar = remember(shipName, avatarUrl, archiveType, isOathed, avatarRevision) {
+        com.azurlane.blyy.util.CustomAvatarManager.resolveOrDefault(
+            context, shipName, archiveType,
+            com.azurlane.blyy.util.LocalAvatarResolver.resolveOrDefault(context, shipName, archiveType, isOathed, avatarUrl)
+        )
     }
-    val request = remember(effectiveAvatar) {
+    // 自定义头像走同一路径覆盖写：必须用 lastModified 组进内存缓存键，
+    // 否则 Coil 内存缓存命中旧图，覆盖/重选后卡片显示不变
+    val customFile = remember(shipName, archiveType, avatarRevision) {
+        com.azurlane.blyy.util.CustomAvatarManager.resolveFile(context, shipName, archiveType)
+    }
+    /**
+     * 是否需要裁掉透明留白。
+     *
+     * 只针对「星原档案的网络缩略图」：船坞/学生用的是打包进 APK 的满幅头像，
+     * 本地 assets 与自定义头像都不该被再次裁剪。
+     */
+    val needsTrim = archiveType == com.azurlane.blyy.viewmodel.ArchiveType.AZUR.name &&
+        effectiveAvatar.startsWith("http", ignoreCase = true)
+    val request = remember(effectiveAvatar, customFile?.lastModified()) {
         ImageRequest.Builder(context)
             .data(effectiveAvatar)
+            .apply {
+                customFile?.let {
+                    memoryCacheKey("${it.absolutePath}#rev${it.lastModified()}")
+                }
+                // 星原档案（gamekee v3）的缩略图带着大片透明留白（实测 572×708，
+                // 内容只占 x=62..475 / y=141..649）：直接用 ContentScale.Crop 会把
+                // 「人像占一半、上下透出卡片底色」的图像塞进 0.75 卡片，也就是
+                // 用户看到的「角色图片和卡片不适配」。这里先按 alpha 裁掉留白再显示。
+                //
+                // 只对「网络源 + 非自定义头像」生效：
+                // - 本地 assets（船坞/学生）本来就是满幅头像，裁了只会多一次重编码；
+                // - 自定义头像走用户自己裁好的文件，不能被再次裁剪。
+                if (needsTrim && customFile == null) {
+                    transformations(com.azurlane.blyy.util.TrimTransparentEdgesTransformation())
+                    // 硬件位图读不到像素，变换会被跳过
+                    allowHardware(false)
+                    // 按原图解码：先按卡片尺寸解码再裁留白，等于「缩小 → 裁剪 → 又放大」，
+                    // 人物边缘会糊一次。星原缩略图本身只有 572×708（解码 1.6MB），
+                    // 只有可见卡片会真正解码，代价可接受。
+                    size(coil.size.Size.ORIGINAL)
+                }
+            }
             .crossfade(true)
             .build()
     }

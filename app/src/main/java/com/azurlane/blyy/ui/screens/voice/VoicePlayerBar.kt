@@ -10,6 +10,8 @@ import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -40,6 +42,7 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
@@ -116,6 +119,7 @@ internal fun GlassPlayerControlBar(
     var collapseToRight by remember { mutableStateOf(true) }
     var totalDragOffset by remember { mutableFloatStateOf(0f) }
     var showPlayLaterSheet by remember { mutableStateOf(false) }
+    var showSleepTimerSheet by remember { mutableStateOf(false) }
     
     val transition = updateTransition(targetState = isCollapsed to collapseToRight, label = "CollapseTransition")
     
@@ -207,31 +211,36 @@ internal fun GlassPlayerControlBar(
                         onPreviousClick = { onVoiceIntent(VoiceIntent.SkipPrevious) },
                         onNextClick = { onVoiceIntent(VoiceIntent.SkipNext) },
                         onModeClick = { playerViewModel.cyclePlayMode() },
-                        onListClick = { showPlayLaterSheet = true }
+                        onListClick = { showPlayLaterSheet = true },
+                        onSpeedSelected = { playerViewModel.setSpeed(it) },
+                        onTimerClick = { showSleepTimerSheet = true }
                     )
                 }
             }
 
-            Box(
-                modifier = Modifier
-                    .align(if (collapseToRight) Alignment.CenterEnd else Alignment.CenterStart)
-                    .alpha(collapsedAlpha)
-                    .offset(x = collapsedOffsetX)
-                    .graphicsLayer {
-                        scaleX = collapsedScale
-                        scaleY = collapsedScale
-                    }
-            ) {
-                CollapsedPlayerBar(
-                    isPlaying = playerState.isPlaying,
-                    playMode = playerState.playMode,
-                    collapseToRight = collapseToRight,
-                    onPlayPauseClick = { playerViewModel.playOrPause() },
-                    onModeClick = { playerViewModel.cyclePlayMode() },
-                    onExpandClick = { isCollapsed = false }
-                )
-            }
-        }
+            // 折叠气泡：展开态下完全不可见（collapsedAlpha=0），不参与组合，
+            // 避免其内部 3 组无限辉光动画在不可见时也持续重组/重绘（语音页常驻开销）
+            if (collapsedAlpha > 0f) {
+                Box(
+                    modifier = Modifier
+                        .align(if (collapseToRight) Alignment.CenterEnd else Alignment.CenterStart)
+                        .alpha(collapsedAlpha)
+                        .offset(x = collapsedOffsetX)
+                        .graphicsLayer {
+                            scaleX = collapsedScale
+                            scaleY = collapsedScale
+                        }
+                ) {
+                    CollapsedPlayerBar(
+                        isPlaying = playerState.isPlaying,
+                        playMode = playerState.playMode,
+                        collapseToRight = collapseToRight,
+                        onPlayPauseClick = { playerViewModel.playOrPause() },
+                        onModeClick = { playerViewModel.cyclePlayMode() },
+                        onExpandClick = { isCollapsed = false }
+                    )
+                }
+            }        }
     }
 
     if (showPlayLaterSheet) {
@@ -252,6 +261,109 @@ internal fun GlassPlayerControlBar(
             onClearAll = { playerViewModel.clearPlayLaterList() }
         )
     }
+
+    if (showSleepTimerSheet) {
+        SleepTimerSheet(
+            remainingMs = playerState.sleepTimerRemainingMs,
+            onPick = { minutes ->
+                playerViewModel.startSleepTimer(minutes)
+                showSleepTimerSheet = false
+            },
+            onCancelTimer = {
+                playerViewModel.cancelSleepTimer()
+                showSleepTimerSheet = false
+            },
+            onDismiss = { showSleepTimerSheet = false }
+        )
+    }
+}
+
+/** 睡眠定时选择面板：常用档位 + 当前剩余时间 + 关闭 */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SleepTimerSheet(
+    remainingMs: Long,
+    onPick: (Int) -> Unit,
+    onCancelTimer: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = AppSpacing.Xl)
+                .padding(bottom = AppSpacing.Xxl)
+        ) {
+            Text(
+                text = "睡眠定时",
+                style = AppTypography.TitleMedium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Spacer(modifier = Modifier.height(AppSpacing.Xs))
+            Text(
+                text = if (remainingMs > 0) {
+                    "剩余 ${formatSleepRemaining(remainingMs)}，到点会淡出后暂停"
+                } else {
+                    "到点先 3 秒淡出再暂停，不会突然静音"
+                },
+                style = AppTypography.BodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.height(AppSpacing.Md))
+            listOf(15, 30, 45, 60, 90).forEach { minutes ->
+                Surface(
+                    onClick = { onPick(minutes) },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(AppSpacing.Corner.Md),
+                    color = Color.Transparent
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = AppSpacing.Md),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Bedtime,
+                            contentDescription = null,
+                            modifier = Modifier.size(AppSpacing.Icon.Md),
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(modifier = Modifier.width(AppSpacing.Md))
+                        Text(
+                            text = "$minutes 分钟后暂停",
+                            style = AppTypography.BodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+            }
+            if (remainingMs > 0) {
+                TextButton(
+                    onClick = onCancelTimer,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("关闭定时")
+                }
+            }
+        }
+    }
+}
+
+/** 剩余毫秒 → "29:59" / "1:05:00" */
+private fun formatSleepRemaining(ms: Long): String {
+    val totalSeconds = (ms / 1000).coerceAtLeast(0)
+    val hours = totalSeconds / 3600
+    val minutes = (totalSeconds % 3600) / 60
+    val seconds = totalSeconds % 60
+    return if (hours > 0) {
+        String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
+    } else {
+        String.format(Locale.US, "%02d:%02d", minutes, seconds)
+    }
 }
 
 @Composable
@@ -264,28 +376,39 @@ internal fun CollapsedPlayerBar(
     onExpandClick: () -> Unit
 ) {
     val isDark = LocalIsDark.current
-    val infiniteTransition = rememberInfiniteTransition(label = "GlowPulse")
-    
-    val glowScale by infiniteTransition.animateFloat(
-        initialValue = 1f,
-        targetValue = 1.3f,
-        animationSpec = AppAnimation.Repeating.glow(duration = 2000),
-        label = "GlowScale"
-    )
+    // 无限动画 gating：辉光/摇摆仅在播放中运行；暂停时挂空态（静态值），
+    // 避免折叠气泡在语音页常驻期间持续跑 3 组无限动画（重组+重绘+每帧分配）
+    val glowScale: Float
+    val glowAlpha: Float
+    val iconRotation: Float
+    if (isPlaying) {
+        val infiniteTransition = rememberInfiniteTransition(label = "GlowPulse")
 
-    val glowAlpha by infiniteTransition.animateFloat(
-        initialValue = 0.3f,
-        targetValue = 0.6f,
-        animationSpec = AppAnimation.Repeating.glow(duration = 2000),
-        label = "GlowAlpha"
-    )
+        glowScale = infiniteTransition.animateFloat(
+            initialValue = 1f,
+            targetValue = 1.3f,
+            animationSpec = AppAnimation.Repeating.glow(duration = 2000),
+            label = "GlowScale"
+        ).value
 
-    val iconRotation by infiniteTransition.animateFloat(
-        initialValue = -5f,
-        targetValue = 5f,
-        animationSpec = AppAnimation.Repeating.float(duration = 1500),
-        label = "IconRotation"
-    )
+        glowAlpha = infiniteTransition.animateFloat(
+            initialValue = 0.3f,
+            targetValue = 0.6f,
+            animationSpec = AppAnimation.Repeating.glow(duration = 2000),
+            label = "GlowAlpha"
+        ).value
+
+        iconRotation = infiniteTransition.animateFloat(
+            initialValue = -5f,
+            targetValue = 5f,
+            animationSpec = AppAnimation.Repeating.float(duration = 1500),
+            label = "IconRotation"
+        ).value
+    } else {
+        glowScale = 1f
+        glowAlpha = 0.3f
+        iconRotation = 0f
+    }
 
     Box(
         modifier = Modifier.size(64.dp),
@@ -374,6 +497,7 @@ internal fun CollapsedPlayerBar(
     }
 }
 
+@UnstableApi
 @Composable
 internal fun ExpandedPlayerBar(
     playerState: PlayerUiState,
@@ -383,12 +507,14 @@ internal fun ExpandedPlayerBar(
     onPreviousClick: () -> Unit,
     onNextClick: () -> Unit,
     onModeClick: () -> Unit,
-    onListClick: () -> Unit
+    onListClick: () -> Unit,
+    onSpeedSelected: (Float) -> Unit,
+    onTimerClick: () -> Unit
 ) {
     val hasContent = playerState.currentMediaItem != null
     val animatedAlpha by animateFloatAsState(
         targetValue = if (hasContent) 1f else 0f,
-        animationSpec = tween(300, easing = AppAnimation.Easings.Standard),
+        animationSpec = tween(AppAnimation.Duration.Smooth, easing = AppAnimation.Easings.Standard),
         label = "ExpandedBarAlpha"
     )
 
@@ -409,24 +535,39 @@ internal fun ExpandedPlayerBar(
                 modifier = Modifier.padding(horizontal = AppSpacing.Xl, vertical = AppSpacing.Lg),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
+                // 进度条独占一行：倍速/定时/队列都收进右侧菜单后，滑块重新拿回整行宽度，
+                // 拖动精度更高，控制条也回到"进度 + 控制"两层结构。
                 if (hasContent) {
                     ModernPlayerSlider(playerState, onSeek = onSeek)
-                    Spacer(modifier = Modifier.height(AppSpacing.Md))
+                    Spacer(modifier = Modifier.height(AppSpacing.Xs))
                 }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     PlayModeButton(playMode = playerState.playMode, onClick = onModeClick)
-                    ModernControlButton(icon = Icons.Rounded.SkipPrevious, size = ControlButtonSize.Medium, onClick = onPreviousClick)
-                    ModernPlayButton(isPlaying = playerState.isPlaying, onClick = onPlayPauseClick)
-                    ModernControlButton(icon = Icons.Rounded.SkipNext, size = ControlButtonSize.Medium, onClick = onNextClick)
                     ModernControlButton(
-                        icon = Icons.AutoMirrored.Rounded.PlaylistPlay,
-                        isActive = playerState.playLaterList.isNotEmpty(),
+                        icon = Icons.Rounded.SkipPrevious,
                         size = ControlButtonSize.Medium,
-                        onClick = onListClick
+                        contentDescription = "上一句",
+                        onClick = onPreviousClick
+                    )
+                    ModernPlayButton(isPlaying = playerState.isPlaying, onClick = onPlayPauseClick)
+                    ModernControlButton(
+                        icon = Icons.Rounded.SkipNext,
+                        size = ControlButtonSize.Medium,
+                        contentDescription = "下一句",
+                        onClick = onNextClick
+                    )
+                    // 原「稍后播放」按钮升级为菜单：队列 / 倍速 / 睡眠定时统一收纳，
+                    // 主控制条不必再为低频设置让位（图标在有非默认状态时高亮）
+                    PlayerOverflowMenu(
+                        playerState = playerState,
+                        onOpenQueue = onListClick,
+                        onSpeedSelected = onSpeedSelected,
+                        onOpenSleepTimer = onTimerClick
                     )
                 }
             }
@@ -456,6 +597,196 @@ internal fun ExpandedPlayerBar(
             playerContent()
         }
     }
+}
+
+/**
+ * 播放器溢出菜单：稍后播放 / 倍速 / 睡眠定时。
+ *
+ * 为什么把这些从主控制条挪进来：
+ * - 「稍后播放」原本独占一个主按钮，但它并不是"播放"语义（不控制当前曲目）；
+ * - 倍速与定时在上一版里又各占一行胶囊，小屏上把控制条撑到三层。
+ * 收进菜单后：主控制条回到「播放模式 / 上一首 / 播放 / 下一首 / 菜单」五个等距按钮，
+ * 低频设置按需展开，且菜单里能直接看到当前值与队列数量。
+ */
+@Composable
+private fun PlayerOverflowMenu(
+    playerState: PlayerUiState,
+    onOpenQueue: () -> Unit,
+    onSpeedSelected: (Float) -> Unit,
+    onOpenSleepTimer: () -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val speedActive = kotlin.math.abs(playerState.playbackSpeed - 1f) > 0.001f
+    val queueCount = playerState.playLaterList.size
+    val hasNonDefault = speedActive || playerState.sleepTimerActive || queueCount > 0
+
+    Box {
+        ModernControlButton(
+            icon = Icons.Rounded.MoreVert,
+            isActive = hasNonDefault,
+            size = ControlButtonSize.Medium,
+            contentDescription = "更多播放设置",
+            onClick = { expanded = true }
+        )
+
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            shape = RoundedCornerShape(AppSpacing.Corner.Lg),
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shadowElevation = AppSpacing.Elevation.Xl
+        ) {
+            // ── 稍后播放（带队列数量）──
+            DropdownMenuItem(
+                text = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.PlaylistPlay,
+                            contentDescription = null,
+                            modifier = Modifier.size(AppSpacing.Icon.Md),
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(modifier = Modifier.width(AppSpacing.Sm))
+                        Column {
+                            Text("稍后播放", style = AppTypography.BodyMedium)
+                            Text(
+                                text = if (queueCount > 0) "$queueCount 条待播" else "队列为空",
+                                style = AppTypography.LabelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                },
+                onClick = {
+                    expanded = false
+                    onOpenQueue()
+                }
+            )
+
+            // ── 睡眠定时（显示剩余时间）──
+            DropdownMenuItem(
+                text = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Rounded.Bedtime,
+                            contentDescription = null,
+                            modifier = Modifier.size(AppSpacing.Icon.Md),
+                            tint = if (playerState.sleepTimerActive) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                        Spacer(modifier = Modifier.width(AppSpacing.Sm))
+                        Text("睡眠定时", style = AppTypography.BodyMedium)
+                    }
+                },
+                trailingIcon = {
+                    Text(
+                        text = if (playerState.sleepTimerActive) {
+                            formatSleepRemaining(playerState.sleepTimerRemainingMs)
+                        } else {
+                            "关闭"
+                        },
+                        style = AppTypography.LabelSmall,
+                        color = if (playerState.sleepTimerActive) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
+                },
+                onClick = {
+                    expanded = false
+                    onOpenSleepTimer()
+                }
+            )
+
+            HorizontalDivider(
+                modifier = Modifier.padding(vertical = AppSpacing.Xxs),
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+            )
+
+            // ── 倍速：直接列出档位，避免"点一次循环一档"的盲选 ──
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = AppSpacing.Lg, vertical = AppSpacing.Xs)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "倍速",
+                        style = AppTypography.LabelLarge,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(modifier = Modifier.weight(1f))
+                    Text(
+                        text = formatSpeedLabel(playerState.playbackSpeed),
+                        style = AppTypography.LabelSmall,
+                        color = if (speedActive) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
+                }
+                Spacer(modifier = Modifier.height(AppSpacing.Sm))
+                Row(horizontalArrangement = Arrangement.spacedBy(AppSpacing.Xs)) {
+                    PLAYER_SPEED_OPTIONS.forEach { speed ->
+                        SpeedChoiceChip(
+                            speed = speed,
+                            selected = kotlin.math.abs(playerState.playbackSpeed - speed) < 0.001f,
+                            onClick = { onSpeedSelected(speed) }
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(AppSpacing.Xs))
+            }
+        }
+    }
+}
+
+/** 菜单里的倍速档位（0.75x / 1x / 1.25x / 1.5x，与持久化边界一致） */
+private val PLAYER_SPEED_OPTIONS = listOf(0.75f, 1f, 1.25f, 1.5f)
+
+@Composable
+private fun SpeedChoiceChip(
+    speed: Float,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val accent = MaterialTheme.colorScheme.primary
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(AppSpacing.Corner.Full),
+        color = if (selected) accent.copy(alpha = 0.16f) else Color.Transparent,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (selected) accent.copy(alpha = 0.6f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+        )
+    ) {
+        Text(
+            text = formatSpeedLabel(speed),
+            style = AppTypography.LabelSmall,
+            color = if (selected) accent else MaterialTheme.colorScheme.onSurfaceVariant,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            modifier = Modifier.padding(horizontal = AppSpacing.Sm, vertical = AppSpacing.Xs)
+        )
+    }
+}
+
+/** 0.75f → "0.75x"，1.0f → "1x"，1.5f → "1.5x" */
+private fun formatSpeedLabel(speed: Float): String {
+    val rounded = (speed * 100).roundToInt() / 100f
+    val number = if (rounded % 1f == 0f) {
+        rounded.toInt().toString()
+    } else {
+        rounded.toString().trimEnd('0').trimEnd('.')
+    }
+    return "${number}x"
 }
 
 @Composable
@@ -496,6 +827,7 @@ private fun ModernControlButton(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     isActive: Boolean = false,
     size: ControlButtonSize = ControlButtonSize.Small,
+    contentDescription: String? = null,
     onClick: () -> Unit
 ) {
     val buttonSize = when (size) {
@@ -519,7 +851,7 @@ private fun ModernControlButton(
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Icon(
                 imageVector = icon,
-                contentDescription = null,
+                contentDescription = contentDescription,
                 tint = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                 modifier = Modifier.size(iconSize)
             )
@@ -532,13 +864,20 @@ private fun ModernPlayButton(
     isPlaying: Boolean,
     onClick: () -> Unit
 ) {
-    val infiniteTransition = rememberInfiniteTransition(label = "PlayButton")
-    val glowAlpha by infiniteTransition.animateFloat(
-        initialValue = 0.2f,
-        targetValue = 0.4f,
-        animationSpec = AppAnimation.Repeating.glow(duration = 2000),
-        label = "GlowAlpha"
-    )
+    // 辉光无限动画 gating：仅在播放中运行，暂停时静态无辉光
+    // （此前播放条可见期间该动画恒跑，未播放也在消耗 CPU/GPU）
+    val glowAlpha: Float
+    if (isPlaying) {
+        val infiniteTransition = rememberInfiniteTransition(label = "PlayButton")
+        glowAlpha = infiniteTransition.animateFloat(
+            initialValue = 0.2f,
+            targetValue = 0.4f,
+            animationSpec = AppAnimation.Repeating.glow(duration = 2000),
+            label = "GlowAlpha"
+        ).value
+    } else {
+        glowAlpha = 0f
+    }
 
     Box(modifier = Modifier.size(64.dp), contentAlignment = Alignment.Center) {
         Box(
@@ -585,7 +924,7 @@ private fun ModernPlayerSlider(
     
     val sliderAlpha by animateFloatAsState(
         targetValue = if (hasContent) 1f else 0f,
-        animationSpec = tween(300, easing = AppAnimation.Easings.Standard),
+        animationSpec = tween(AppAnimation.Duration.Smooth, easing = AppAnimation.Easings.Standard),
         label = "SliderAlpha"
     )
     

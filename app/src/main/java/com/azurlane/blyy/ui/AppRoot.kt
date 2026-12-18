@@ -7,79 +7,32 @@ import android.content.Intent
 import android.net.Uri
 import android.util.Log
 import android.widget.Toast
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.CloudDownload
-import androidx.compose.material.icons.rounded.History
-import androidx.compose.material.icons.rounded.Image
-import androidx.compose.material.icons.rounded.Leaderboard
-import androidx.compose.material.icons.rounded.Menu
-import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.Person
-import androidx.compose.material.icons.rounded.PhotoCamera
-import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.SmartToy
-import androidx.compose.material.icons.rounded.Star
-import androidx.compose.material.icons.rounded.Support
-import androidx.compose.material.icons.rounded.ViewInAr
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerState
 import androidx.compose.material3.DrawerValue
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -87,22 +40,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.util.UnstableApi
-import androidx.navigation.NavDestination
-import androidx.navigation.NavDestination.Companion.hierarchy
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -112,17 +56,23 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import androidx.navigation.navDeepLink
 import com.azurlane.blyy.MainActivity
-import com.azurlane.blyy.data.local.PlayerSettingsDataStore
+import com.azurlane.blyy.ui.components.BlyyHaptic
+import com.azurlane.blyy.ui.components.ModernDrawerSheet
+import com.azurlane.blyy.ui.components.ModernNavigationBar
 import com.azurlane.blyy.ui.components.SecretaryChibiOverlay
-import com.azurlane.blyy.ui.components.adaptiveGlassBorder
-import com.azurlane.blyy.ui.components.adaptiveGlassSurface
-import com.azurlane.blyy.ui.icons.Github
+import com.azurlane.blyy.ui.components.UpdateAvailableDialog
+import com.azurlane.blyy.ui.components.rememberBlyyHaptics
 import com.azurlane.blyy.ui.screens.AboutScreen
 import com.azurlane.blyy.ui.screens.AssistantConfigScreen
 import com.azurlane.blyy.ui.screens.AssistantScreen
+import com.azurlane.blyy.ui.screens.AvatarCropScreen
+import com.azurlane.blyy.ui.screens.AvatarFigurePickerScreen
+import com.azurlane.blyy.ui.screens.BackupRestoreScreen
+import com.azurlane.blyy.ui.screens.birthday.BirthdayCalendarScreen
 import com.azurlane.blyy.ui.screens.ConversationListScreen
 import com.azurlane.blyy.ui.screens.GalleryScreen
 import com.azurlane.blyy.ui.screens.GuessByImageScreen
+import com.azurlane.blyy.ui.screens.GuessBySkillScreen
 import com.azurlane.blyy.ui.screens.GuessByVoiceScreen
 import com.azurlane.blyy.ui.screens.GuessHistoryScreen
 import com.azurlane.blyy.ui.screens.HomeScreen
@@ -131,47 +81,41 @@ import com.azurlane.blyy.ui.screens.ImageCropperScreen
 import com.azurlane.blyy.ui.screens.JiuxinChatScreen
 import com.azurlane.blyy.ui.screens.JiuxinConfigScreen
 import com.azurlane.blyy.ui.screens.JiuxinShipConfigScreen
-import com.azurlane.blyy.ui.screens.LeaderboardScreen
+import com.azurlane.blyy.ui.screens.PersonalScoreScreen
+import com.azurlane.blyy.ui.screens.SdResourceGalleryScreen
 import com.azurlane.blyy.ui.screens.SecretaryShipModeScreen
 import com.azurlane.blyy.ui.screens.SecretaryShipPickFromGalleryScreen
 import com.azurlane.blyy.ui.screens.SecretaryShipPickFromHomeScreen
 import com.azurlane.blyy.ui.screens.SecretaryShipRandomScreen
 import com.azurlane.blyy.ui.screens.SecretaryShipSettingsScreen
-import com.azurlane.blyy.ui.screens.SdResourceGalleryScreen
 import com.azurlane.blyy.ui.screens.SettingsScreen
+import com.azurlane.blyy.ui.screens.ShipDetailScreen
 import com.azurlane.blyy.ui.screens.ShipGalleryScreen
 import com.azurlane.blyy.ui.screens.StudentGalleryScreen
 import com.azurlane.blyy.ui.screens.VoiceScreen
 import com.azurlane.blyy.ui.screens.WatermarkCameraScreen
 import com.azurlane.blyy.ui.screens.WatermarkEditorScreen
+import com.azurlane.blyy.ui.screens.gameimport.GameAssetViewerScreen
+import com.azurlane.blyy.ui.screens.gameimport.GameImportScreen
+import com.azurlane.blyy.ui.screens.live2d.Live2dLibraryScreen
+import com.azurlane.blyy.ui.screens.live2d.Live2dViewerScreen
 import com.azurlane.blyy.ui.theme.AppAnimation
-import com.azurlane.blyy.ui.theme.AppColors
-import com.azurlane.blyy.ui.theme.AppSpacing
-import com.azurlane.blyy.ui.theme.AppTypography
-import com.azurlane.blyy.ui.theme.BlyyShapes
-import com.azurlane.blyy.ui.theme.LocalIsDark
-import com.azurlane.blyy.ui.theme.LocalUiStyle
-import com.azurlane.blyy.ui.theme.isCommandCenter
-import com.azurlane.blyy.ui.theme.isWatchScreen
 import com.azurlane.blyy.util.AppUpdateChecker
-import com.azurlane.blyy.util.UpdateInfo
+import com.azurlane.blyy.util.wiki.WikiUrls
 import com.azurlane.blyy.viewmodel.ArchiveType
 import com.azurlane.blyy.viewmodel.GalleryViewModel
 import com.azurlane.blyy.viewmodel.GuessShipViewModel
 import com.azurlane.blyy.viewmodel.HomeViewModel
 import com.azurlane.blyy.viewmodel.SecretaryShipIntent
 import com.azurlane.blyy.viewmodel.SecretaryShipViewModel
+import com.azurlane.blyy.viewmodel.SettingsViewModel
 import com.azurlane.blyy.viewmodel.ShipGalleryViewModel
 import com.azurlane.blyy.viewmodel.StudentGalleryViewModel
 import com.azurlane.blyy.viewmodel.UpdateCheckViewModel
 import com.azurlane.blyy.viewmodel.VoiceIntent
 import com.azurlane.blyy.viewmodel.VoiceViewModel
-import com.azurlane.blyy.ui.components.rememberBlyyHaptics
-import com.azurlane.blyy.ui.components.BlyyHaptic
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import com.azurlane.blyy.ui.components.ModernNavigationBar
-import com.azurlane.blyy.ui.components.ModernDrawerSheet
-import com.azurlane.blyy.ui.components.UpdateAvailableDialog
 
 sealed class Screen(val route: String, val label: String, val icon: ImageVector) {
     object Home : Screen("home", "后宅", Icons.Default.Home)
@@ -181,20 +125,37 @@ sealed class Screen(val route: String, val label: String, val icon: ImageVector)
 
 private const val TAG = "AppRoot"
 
+/**
+ * 从全屏查看器（live2d / gameimport/view）返回后，秘书舰小人的重新挂载延迟（ms）。
+ *
+ * 小人内部是 GLSurfaceView：重新挂载要建 EGL 上下文、上传 Spine 图集纹理，是几十毫秒级的
+ * 主线程 + GPU 尖峰。以前这个开销正好落在 pop 转场动画的帧预算里，表现为「退出卡顿」。
+ * 延迟到转场收尾之后再挂载，动画期间就不做重活了（略大于 popExit 的 350ms）。
+ */
+private const val ChibiRemountDelayMillis = 380L
+
 /** Material Motion — Fade Through，用于底部 Tab 同级切换 */
 private fun tabFadeThroughEnter(): EnterTransition =
     fadeIn(
-        animationSpec = tween(300, delayMillis = 90, easing = AppAnimation.Easings.EmphasizedDecelerate)
+        animationSpec = tween(
+            durationMillis = AppAnimation.Duration.Smooth,
+            delayMillis = AppAnimation.Duration.Micro,
+            easing = AppAnimation.Easings.EmphasizedDecelerate
+        )
     ) + scaleIn(
         initialScale = 0.96f,
-        animationSpec = tween(300, delayMillis = 90, easing = AppAnimation.Easings.EmphasizedDecelerate)
+        animationSpec = tween(
+            durationMillis = AppAnimation.Duration.Smooth,
+            delayMillis = AppAnimation.Duration.Micro,
+            easing = AppAnimation.Easings.EmphasizedDecelerate
+        )
     )
 
 private fun tabFadeThroughExit(): ExitTransition =
-    fadeOut(animationSpec = tween(90, easing = AppAnimation.Easings.EmphasizedAccelerate)) +
+    fadeOut(animationSpec = tween(AppAnimation.Duration.Micro, easing = AppAnimation.Easings.EmphasizedAccelerate)) +
         scaleOut(
             targetScale = 1.04f,
-            animationSpec = tween(90, easing = AppAnimation.Easings.EmphasizedAccelerate)
+            animationSpec = tween(AppAnimation.Duration.Micro, easing = AppAnimation.Easings.EmphasizedAccelerate)
         )
 
 @OptIn(ExperimentalSharedTransitionApi::class)
@@ -213,14 +174,22 @@ fun AppContent() {
             currentDestination?.route?.startsWith("gallery/") != true &&
             currentDestination?.route?.startsWith("student_voice/") != true &&
             currentDestination?.route?.startsWith("student_gallery/") != true &&
+            currentDestination?.route?.startsWith("azur_voice/") != true &&
+            currentDestination?.route?.startsWith("azur_gallery/") != true &&
             currentDestination?.route?.startsWith("guess_image") != true &&
             currentDestination?.route?.startsWith("guess_voice") != true &&
+            currentDestination?.route?.startsWith("guess_skill") != true &&
             currentDestination?.route?.startsWith("guess_history") != true &&
-            currentDestination?.route != "leaderboard" &&
+            currentDestination?.route != "my_scores" &&
             currentDestination?.route != Screen.About.route &&
             currentDestination?.route?.startsWith("secretary") != true &&
+            currentDestination?.route?.startsWith("avatar_") != true &&
             currentDestination?.route != "settings" &&
-            currentDestination?.route != "live2d" &&
+            currentDestination?.route != "backup_restore" &&
+            currentDestination?.route?.startsWith("ship_detail") != true &&
+            currentDestination?.route?.startsWith("live2d") != true &&
+            // 游戏资源导入：与 Live2D 皮肤库一致，整段功能页都不显示底部导航
+            currentDestination?.route?.startsWith("gameimport") != true &&
             currentDestination?.route != "assistant" &&
             currentDestination?.route != "assistant_config" &&
             currentDestination?.route != "jiuxin_config" &&
@@ -229,6 +198,7 @@ fun AppContent() {
             currentDestination?.route != "jiuxin_conversation_list" &&
             currentDestination?.route != "app_icon_settings" &&
             currentDestination?.route != "sd_resource_gallery" &&
+            currentDestination?.route != "birthday_calendar" &&
             currentDestination?.route?.startsWith("image_cropper") != true &&
             currentDestination?.route != "watermark_camera" &&
             currentDestination?.route?.startsWith("watermark_editor") != true
@@ -239,6 +209,21 @@ fun AppContent() {
     LaunchedEffect(currentDestination?.route) {
         if (drawerState.isOpen) {
             drawerState.close()
+        }
+    }
+
+    // 外部入口（桌面小组件/通知/deeplink）导航桥：MainActivity 解析 extra/uri 后写入
+    // pendingNavRoute，此处统一执行导航。runCatching 兜底路由参数异常，避免闪退。
+    val pendingNavRoute = (context as? MainActivity)
+        ?.pendingNavRoute
+        ?.collectAsStateWithLifecycle()
+        ?.value
+    LaunchedEffect(pendingNavRoute) {
+        if (!pendingNavRoute.isNullOrBlank()) {
+            runCatching {
+                navController.navigate(pendingNavRoute) { launchSingleTop = true }
+            }
+            (context as? MainActivity)?.consumePendingNavRoute()
         }
     }
 
@@ -329,28 +314,19 @@ fun AppContent() {
 
         ModalNavigationDrawer(
             drawerState = drawerState,
+            // Live2D 查看器内横向拖动用于平移模型：关闭抽屉边缘手势，
+            // 否则从左边缘起手的拖动会被抽屉抢走并弹出菜单栏
+            gesturesEnabled = currentDestination?.route?.startsWith("live2d/view") != true &&
+                currentDestination?.route?.startsWith("gameimport/view") != true,
             drawerContent = {
                 ModernDrawerSheet(
                     currentRoute = currentDestination?.route,
                     onNavigate = { route ->
                         haptic(BlyyHaptic.Tick)
-                        // Live2D 改为直接跳转浏览器查看，避免应用内 WebView 的 WAF 拦截等问题
-                        if (route == "live2d") {
-                            scope.launch { drawerState.close() }
-                            try {
-                                val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://l2d.su/cn/"))
-                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                context.startActivity(browserIntent)
-                            } catch (e: Exception) {
-                                Log.e(TAG, "No browser available to open Live2D", e)
-                                Toast.makeText(context, "未找到可用的浏览器应用", Toast.LENGTH_SHORT).show()
-                            }
-                        } else {
-                            // 先关闭抽屉，等待关闭动画完成后再导航，避免菜单与页面切换动画冲突
-                            scope.launch {
-                                drawerState.close()
-                                navController.navigate(route) { launchSingleTop = true }
-                            }
+                        // 先关闭抽屉，等待关闭动画完成后再导航，避免菜单与页面切换动画冲突
+                        scope.launch {
+                            drawerState.close()
+                            navController.navigate(route) { launchSingleTop = true }
                         }
                     },
                     onClose = {
@@ -375,10 +351,8 @@ fun AppContent() {
                         // 故内联 spring 与 Gentle 同参（dampingRatio=0.9, stiffness=MediumLow）
                         slideInHorizontally(
                             initialOffsetX = { it / 3 },
-                            animationSpec = spring(
-                                dampingRatio = 0.9f,
-                                stiffness = Spring.StiffnessMediumLow
-                            )
+                            // Springs.gentle() 跨类型变体 — 与 Float 令牌 Gentle 同参，消除内联
+                            animationSpec = AppAnimation.Springs.gentle()
                         ) + fadeIn(
                             tween(
                                 durationMillis = AppAnimation.Duration.Normal,
@@ -404,10 +378,7 @@ fun AppContent() {
                     popEnterTransition = {
                         slideInHorizontally(
                             initialOffsetX = { -it / 5 },
-                            animationSpec = spring(
-                                dampingRatio = 0.9f,
-                                stiffness = Spring.StiffnessMediumLow
-                            )
+                            animationSpec = AppAnimation.Springs.gentle()
                         ) + fadeIn(
                             tween(
                                 durationMillis = AppAnimation.Duration.Normal,
@@ -471,12 +442,12 @@ fun AppContent() {
                         val viewModel: GalleryViewModel = hiltViewModel()
                         val state by viewModel.state.collectAsStateWithLifecycle()
                         val filteredShips by viewModel.filteredShips.collectAsStateWithLifecycle()
-                        // 档案类型变化时同步底部导航标签：DOCK→"船坞"，STUDENT→"成员"
+                        // 顶栏保留的档案切换按钮（设置页逐项选择）；空集合时船坞顶栏隐藏切换器
+                        val settingsViewModel: SettingsViewModel = hiltViewModel()
+                        val visibleArchiveTabs by settingsViewModel.visibleArchiveTabs.collectAsStateWithLifecycle()
+                        // 档案类型变化时同步底部导航标签：DOCK→"船坞"，STUDENT→"成员"，AZUR→"星原"
                         LaunchedEffect(state.archiveType) {
-                            galleryLabel = when (state.archiveType) {
-                                ArchiveType.STUDENT -> "成员"
-                                ArchiveType.DOCK -> "船坞"
-                            }
+                            galleryLabel = state.archiveType.navLabel
                         }
                         GalleryScreen(
                             state = state,
@@ -488,16 +459,37 @@ fun AppContent() {
                                 when (state.archiveType) {
                                     ArchiveType.DOCK -> navController.navigate("voice/${ship.name}?avatarUrl=${Uri.encode(ship.avatarUrl)}")
                                     ArchiveType.STUDENT -> navController.navigate("student_voice/${ship.name}?avatarUrl=${Uri.encode(ship.avatarUrl)}&studentLink=${Uri.encode(ship.link)}")
+                                    ArchiveType.AZUR -> navController.navigate("azur_voice/${ship.name}?avatarUrl=${Uri.encode(ship.avatarUrl)}&entryUrl=${Uri.encode(ship.link)}")
                                 }
                             },
                             onShowGallery = { ship ->
                                 when (state.archiveType) {
                                     ArchiveType.DOCK -> navController.navigate("gallery/${ship.name}?avatarUrl=${Uri.encode(ship.avatarUrl)}")
                                     ArchiveType.STUDENT -> navController.navigate("student_gallery/${ship.name}?avatarUrl=${Uri.encode(ship.avatarUrl)}&studentLink=${Uri.encode(ship.link)}")
+                                    ArchiveType.AZUR -> navController.navigate("azur_gallery/${ship.name}?avatarUrl=${Uri.encode(ship.avatarUrl)}&entryUrl=${Uri.encode(ship.link)}")
                                 }
+                            },
+                            // 自定义头像：立绘选择页（菜单层已限定 DOCK，此处再兜底一次）
+                            onPickFigureForAvatar = { ship ->
+                                if (state.archiveType == ArchiveType.DOCK) {
+                                    navController.navigate("avatar_figure/${Uri.encode(ship.name)}")
+                                }
+                            },
+                            // 自定义头像：源已就绪进裁切页（相册缓存文件/立绘网络 URL）
+                            onCropAvatar = { ship, source, label ->
+                                navController.navigate(
+                                    "avatar_crop/${ship.archiveType}/${Uri.encode(ship.name)}" +
+                                        "?source=${Uri.encode(source)}&label=${Uri.encode(label)}"
+                                )
                             },
                             onScrollStateChange = { isScrolling ->
                                 isBottomBarVisible = !isScrolling
+                            },
+                            visibleArchiveTabs = visibleArchiveTabs,
+                            onOpenShipDetail = { ship ->
+                                navController.navigate(
+                                    "ship_detail/${Uri.encode(ship.name)}?archiveType=${ship.archiveType}"
+                                ) { launchSingleTop = true }
                             }
                         )
                     }
@@ -505,7 +497,12 @@ fun AppContent() {
                         route = "voice/{shipName}?avatarUrl={avatarUrl}",
                         arguments = listOf(
                             navArgument("shipName") { type = NavType.StringType },
-                            navArgument("avatarUrl") { type = NavType.StringType }
+                            // 可选参数：deeplink（blyy://voice/企业）与小组件跳转可能不带 query，
+                            // 缺省空串由 VoiceScreen 的头像兜底逻辑处理
+                            navArgument("avatarUrl") {
+                                type = NavType.StringType
+                                defaultValue = ""
+                            }
                         ),
                         deepLinks = listOf(
                             navDeepLink { uriPattern = "blyy://voice/{shipName}?avatarUrl={avatarUrl}" }
@@ -523,6 +520,11 @@ fun AppContent() {
 
                         VoiceScreen(
                             onBack = { navController.popBackStack() },
+                            onOpenDetail = { name, archive ->
+                                navController.navigate(
+                                    "ship_detail/${Uri.encode(name)}?archiveType=$archive"
+                                ) { launchSingleTop = true }
+                            },
                             sharedTransitionScope = this@SharedTransitionLayout,
                             animatedContentScope = this,
                             voiceViewModel = viewModel
@@ -552,6 +554,50 @@ fun AppContent() {
                             onBack = { navController.popBackStack() }
                         )
                     }
+                    // ── 自定义头像：立绘选择 → 3:4 裁切 ──
+                    composable(
+                        route = "avatar_figure/{shipName}",
+                        arguments = listOf(
+                            navArgument("shipName") { type = NavType.StringType }
+                        )
+                    ) { entry ->
+                        val shipName = entry.arguments?.getString("shipName") ?: ""
+                        val viewModel: ShipGalleryViewModel = hiltViewModel()
+                        AvatarFigurePickerScreen(
+                            shipName = shipName,
+                            viewModel = viewModel,
+                            onBack = { navController.popBackStack() },
+                            onCropFigure = { url, label ->
+                                navController.navigate(
+                                    "avatar_crop/DOCK/${Uri.encode(shipName)}" +
+                                        "?source=${Uri.encode(url)}&label=${Uri.encode(label)}"
+                                )
+                            }
+                        )
+                    }
+                    composable(
+                        route = "avatar_crop/{archiveType}/{shipName}?source={source}&label={label}",
+                        arguments = listOf(
+                            navArgument("archiveType") { type = NavType.StringType },
+                            navArgument("shipName") { type = NavType.StringType },
+                            navArgument("source") {
+                                type = NavType.StringType
+                                defaultValue = ""
+                            },
+                            navArgument("label") {
+                                type = NavType.StringType
+                                defaultValue = ""
+                            }
+                        )
+                    ) { entry ->
+                        AvatarCropScreen(
+                            shipName = entry.arguments?.getString("shipName") ?: "",
+                            archiveType = entry.arguments?.getString("archiveType") ?: "DOCK",
+                            source = entry.arguments?.getString("source") ?: "",
+                            label = entry.arguments?.getString("label") ?: "",
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
                     composable(
                         route = "student_voice/{studentName}?avatarUrl={avatarUrl}&studentLink={studentLink}",
                         arguments = listOf(
@@ -566,7 +612,9 @@ fun AppContent() {
                         val viewModel: VoiceViewModel = hiltViewModel()
 
                         LaunchedEffect(studentName, avatarUrl, studentLink) {
-                            if (studentName.isNotEmpty() && avatarUrl.isNotEmpty() && studentLink.isNotEmpty()) {
+                            // 链接可能为空（详情页入口只带名字）：ViewModel 会回查数据库补齐，
+                            // 因此这里只挡"没名字"这一种情况，否则页面永远是空语音
+                            if (studentName.isNotEmpty()) {
                                 viewModel.onIntent(
                                     VoiceIntent.LoadStudentVoices(studentName, avatarUrl, studentLink)
                                 )
@@ -575,6 +623,11 @@ fun AppContent() {
 
                         VoiceScreen(
                             onBack = { navController.popBackStack() },
+                            onOpenDetail = { name, archive ->
+                                navController.navigate(
+                                    "ship_detail/${Uri.encode(name)}?archiveType=$archive"
+                                ) { launchSingleTop = true }
+                            },
                             sharedTransitionScope = this@SharedTransitionLayout,
                             animatedContentScope = this,
                             voiceViewModel = viewModel
@@ -594,9 +647,9 @@ fun AppContent() {
                         val viewModel: StudentGalleryViewModel = hiltViewModel()
                         val galleryState by viewModel.state.collectAsStateWithLifecycle()
 
-                        LaunchedEffect(studentLink) {
-                            if (studentLink.isNotEmpty()) {
-                                viewModel.loadGallery(studentLink)
+                        LaunchedEffect(studentName, studentLink) {
+                            if (studentName.isNotEmpty()) {
+                                viewModel.loadGallery(studentName, studentLink)
                             }
                         }
 
@@ -606,6 +659,74 @@ fun AppContent() {
                             state = galleryState,
                             viewModel = viewModel,
                             onBack = { navController.popBackStack() }
+                        )
+                    }
+                    composable(
+                        route = "azur_voice/{name}?avatarUrl={avatarUrl}&entryUrl={entryUrl}",
+                        arguments = listOf(
+                            navArgument("name") { type = NavType.StringType },
+                            navArgument("avatarUrl") {
+                                type = NavType.StringType
+                                defaultValue = ""
+                            },
+                            navArgument("entryUrl") { type = NavType.StringType }
+                        )
+                    ) { backStackEntry ->
+                        val name = backStackEntry.arguments?.getString("name") ?: ""
+                        val avatarUrl = backStackEntry.arguments?.getString("avatarUrl") ?: ""
+                        val entryUrl = backStackEntry.arguments?.getString("entryUrl") ?: ""
+                        val viewModel: VoiceViewModel = hiltViewModel()
+
+                        LaunchedEffect(name, avatarUrl, entryUrl) {
+                            // 同学生档案：entryUrl 为空时由 ViewModel 回查数据库补齐 codex 地址
+                            if (name.isNotEmpty()) {
+                                viewModel.onIntent(VoiceIntent.LoadAzurVoices(name, avatarUrl, entryUrl))
+                            }
+                        }
+
+                        VoiceScreen(
+                            onBack = { navController.popBackStack() },
+                            onOpenDetail = { detailName, archive ->
+                                navController.navigate(
+                                    "ship_detail/${Uri.encode(detailName)}?archiveType=$archive"
+                                ) { launchSingleTop = true }
+                            },
+                            sharedTransitionScope = this@SharedTransitionLayout,
+                            animatedContentScope = this,
+                            voiceViewModel = viewModel
+                        )
+                    }
+                    composable(
+                        route = "azur_gallery/{name}?avatarUrl={avatarUrl}&entryUrl={entryUrl}",
+                        arguments = listOf(
+                            navArgument("name") { type = NavType.StringType },
+                            navArgument("avatarUrl") {
+                                type = NavType.StringType
+                                defaultValue = ""
+                            },
+                            navArgument("entryUrl") { type = NavType.StringType }
+                        )
+                    ) { backStackEntry ->
+                        val name = backStackEntry.arguments?.getString("name") ?: ""
+                        val avatarUrl = backStackEntry.arguments?.getString("avatarUrl") ?: ""
+                        val entryUrl = backStackEntry.arguments?.getString("entryUrl") ?: ""
+                        val viewModel: StudentGalleryViewModel = hiltViewModel()
+                        val galleryState by viewModel.state.collectAsStateWithLifecycle()
+
+                        LaunchedEffect(name, entryUrl) {
+                            if (name.isNotEmpty()) {
+                                viewModel.loadAzurGallery(name, entryUrl)
+                            }
+                        }
+
+                        StudentGalleryScreen(
+                            studentName = name,
+                            avatarUrl = avatarUrl,
+                            state = galleryState,
+                            viewModel = viewModel,
+                            onBack = { navController.popBackStack() },
+                            subtitle = "星原图集",
+                            downloadFolder = "AzurGallery"
                         )
                     }
                     composable("guess_image") {
@@ -624,11 +745,19 @@ fun AppContent() {
                             onHistory = { navController.navigate("guess_history") }
                         )
                     }
+                    // 技能识舰娘：题面是技能图标，答出持有该技能的舰娘
+                    composable("guess_skill") {
+                        val viewModel: GuessShipViewModel = hiltViewModel()
+                        GuessBySkillScreen(
+                            viewModel = viewModel,
+                            onBack = { navController.popBackStack() },
+                            onHistory = { navController.navigate("guess_history") }
+                        )
+                    }
                     composable("guess_history") {
                         GuessHistoryScreen(
                             onBack = { navController.popBackStack() },
-                            onLeaderboard = { navController.navigate("leaderboard") },
-                            onNavigateToAssistantConfig = { navController.navigate("assistant_config") }
+                            onScoreBoard = { navController.navigate("my_scores") }
                         )
                     }
                     composable("watermark_camera") {
@@ -669,10 +798,70 @@ fun AppContent() {
                             }
                         )
                     }
-                    composable("leaderboard") {
-                        LeaderboardScreen(
+                    // 舰娘详情（站内档案）：替代"点 Wiki 跳浏览器"
+                    composable(
+                        route = "ship_detail/{shipName}?archiveType={archiveType}",
+                        arguments = listOf(
+                            navArgument("shipName") { type = NavType.StringType },
+                            navArgument("archiveType") {
+                                type = NavType.StringType
+                                defaultValue = "DOCK"
+                            }
+                        )
+                    ) { entry ->
+                        val detailName = entry.arguments?.getString("shipName").orEmpty()
+                        val detailArchive = entry.arguments?.getString("archiveType") ?: "DOCK"
+                        ShipDetailScreen(
+                            shipName = detailName,
+                            archiveType = detailArchive,
                             onBack = { navController.popBackStack() },
-                            onNavigateToAssistantConfig = { navController.navigate("assistant_config") }
+                            onOpenVoice = { name, avatar ->
+                                when (ArchiveType.fromNameOrNull(detailArchive)) {
+                                    ArchiveType.STUDENT -> navController.navigate(
+                                        "student_voice/${Uri.encode(name)}?avatarUrl=${Uri.encode(avatar)}&studentLink="
+                                    )
+                                    ArchiveType.AZUR -> navController.navigate(
+                                        "azur_voice/${Uri.encode(name)}?avatarUrl=${Uri.encode(avatar)}&entryUrl="
+                                    )
+                                    else -> navController.navigate(
+                                        "voice/${Uri.encode(name)}?avatarUrl=${Uri.encode(avatar)}"
+                                    )
+                                }
+                            },
+                            onOpenGallery = { name, avatar ->
+                                when (ArchiveType.fromNameOrNull(detailArchive)) {
+                                    ArchiveType.STUDENT -> navController.navigate(
+                                        "student_gallery/${Uri.encode(name)}?avatarUrl=${Uri.encode(avatar)}&studentLink="
+                                    )
+                                    ArchiveType.AZUR -> navController.navigate(
+                                        "azur_gallery/${Uri.encode(name)}?avatarUrl=${Uri.encode(avatar)}&entryUrl="
+                                    )
+                                    else -> navController.navigate(
+                                        "gallery/${Uri.encode(name)}?avatarUrl=${Uri.encode(avatar)}"
+                                    )
+                                }
+                            },
+                            onOpenWiki = { name, link ->
+                                // 星原/学生档案的 link 就是详情页完整 URL，直接打开；
+                                // 船坞的 link 只是 biligame wiki 的舰名后缀，按舰名拼 URL
+                                runCatching {
+                                    val url = when {
+                                        ArchiveType.fromNameOrNull(detailArchive) == ArchiveType.AZUR &&
+                                            link.isNotBlank() -> link
+                                        ArchiveType.fromNameOrNull(detailArchive) == ArchiveType.STUDENT &&
+                                            link.isNotBlank() -> link
+                                        else -> WikiUrls.page(name)
+                                    }
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                }
+                            }
+                        )
+                    }
+                    // 我的成绩榜：纯本地个人历史榜（无全服榜、无网络、无凭证）
+                    composable("my_scores") {
+                        PersonalScoreScreen(
+                            onBack = { navController.popBackStack() },
+                            onStartGame = { navController.navigate("guess_image") { launchSingleTop = true } }
                         )
                     }
                     composable(Screen.About.route) {
@@ -685,8 +874,13 @@ fun AppContent() {
                             onBack = { navController.popBackStack() },
                             onNavigateToAssistantConfig = { navController.navigate("assistant_config") },
                             onNavigateToJiuxinConfig = { navController.navigate("jiuxin_config") },
-                            onNavigateToAppIconSettings = { navController.navigate("app_icon_settings") }
+                            onNavigateToAppIconSettings = { navController.navigate("app_icon_settings") },
+                            onNavigateToBackup = { navController.navigate("backup_restore") { launchSingleTop = true } }
                         )
+                    }
+                    // 备份与恢复：誓约 / 成绩 / 设置的唯一换机通道
+                    composable("backup_restore") {
+                        BackupRestoreScreen(onBack = { navController.popBackStack() })
                     }
                     composable("app_icon_settings") {
                         IconSettingsScreen(
@@ -768,8 +962,8 @@ fun AppContent() {
                         )
                     }
                     composable("secretary_settings") {
-                        // 使用 collectAsState 实现响应式状态更新
-                        val overlayEnabled by MainActivity.overlayState.collectAsState()
+                        // WithLifecycle — 悬浮窗开关状态仅前台收集，后台不触发无谓重组
+                        val overlayEnabled by secretaryViewModel.overlayRunning.collectAsStateWithLifecycle()
 
                         SecretaryShipSettingsScreen(
                             secretaryState = secretaryState,
@@ -801,6 +995,9 @@ fun AppContent() {
                             },
                             onToggleOverlayTouchPassthrough = { enabled ->
                                 secretaryViewModel.onIntent(SecretaryShipIntent.SetOverlayTouchPassthrough(enabled))
+                            },
+                            onSetSdFrameRate = { frameRate ->
+                                secretaryViewModel.onIntent(SecretaryShipIntent.SetSdFrameRate(frameRate))
                             }
                         )
                     }
@@ -810,6 +1007,107 @@ fun AppContent() {
                             onSelectResource = { resourceId ->
                                 secretaryViewModel.onIntent(SecretaryShipIntent.SetSdResourceId(resourceId))
                             },
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+                    composable("birthday_calendar") {
+                        BirthdayCalendarScreen(
+                            onBack = { navController.popBackStack() },
+                            onOpenVoice = { shipName, avatarUrl ->
+                                // 与船坞入口一致：舰名不编码（路径段直拼），头像 URL 编码
+                                navController.navigate("voice/$shipName?avatarUrl=${Uri.encode(avatarUrl)}")
+                            }
+                        )
+                    }
+                    composable("live2d") {
+                        Live2dLibraryScreen(
+                            onBack = { navController.popBackStack() },
+                            onOpenViewer = { modelId, displayName ->
+                                // id 与显示名都编码，避免特殊字符破坏路由
+                                navController.navigate(
+                                    "live2d/view/${Uri.encode(modelId)}?name=${Uri.encode(displayName)}"
+                                )
+                            },
+                            // 游戏资源包导入已独立成单独功能，这里只做入口跳转
+                            onOpenGameBundles = {
+                                navController.navigate("gameimport?kind=live2d")
+                            }
+                        )
+                    }
+                    // ---- 游戏资源导入（独立功能：Live2D / SD 小人 / 动态皮肤 / 静态立绘）----
+                    composable(
+                        route = "gameimport?kind={kind}",
+                        arguments = listOf(
+                            navArgument("kind") {
+                                type = NavType.StringType
+                                defaultValue = ""
+                            }
+                        )
+                    ) { backStackEntry ->
+                        val kindKey = backStackEntry.arguments?.getString("kind")
+                        GameImportScreen(
+                            onBack = { navController.popBackStack() },
+                            onOpenLive2d = { assetId, name ->
+                                navController.navigate(
+                                    "live2d/view/${Uri.encode(assetId)}?name=${Uri.encode(name)}"
+                                )
+                            },
+                            onOpenAsset = { kind, assetId, name ->
+                                navController.navigate(
+                                    "gameimport/view/${kind.key}/${Uri.encode(assetId)}?name=${Uri.encode(name)}"
+                                )
+                            },
+                            initialKind = com.azurlane.blyy.util.gameimport.GameAssetKind.fromKey(kindKey)
+                        )
+                    }
+                    composable(
+                        route = "gameimport/view/{kind}/{assetId}?name={name}",
+                        arguments = listOf(
+                            navArgument("kind") { type = NavType.StringType },
+                            navArgument("assetId") { type = NavType.StringType },
+                            navArgument("name") {
+                                type = NavType.StringType
+                                defaultValue = ""
+                            }
+                        ),
+                        // 查看器内部是 setZOrderOnTop 的 GLSurfaceView（SurfaceFlinger 独立图层），
+                        // 不参与 Compose 转场：滑动它不跟、alpha 也不吃，只会在 onDispose 被动撤掉。
+                        // 所以「看得见的」淡入淡出全部交给页面自己（内容与 GL 顶点 alpha 走同一条
+                        // 时间线，归零后才 pop）；路由这里只做极短的兜底，避免与页内动画叠成两层
+                        // 半透明（两层 alpha 相乘会让内容看起来发灰、变慢）。
+                        enterTransition = {
+                            fadeIn(tween(durationMillis = AppAnimation.Duration.Micro))
+                        },
+                        exitTransition = {
+                            fadeOut(tween(durationMillis = AppAnimation.Duration.Micro))
+                        },
+                        // 返回：查看器此时已被页内动画淡到全透明，路由层直接用最短时长收尾，
+                        // 让列表页尽快开始淡入 —— 用户按返回后感知到的第一帧就是列表。
+                        popEnterTransition = {
+                            fadeIn(
+                                tween(
+                                    durationMillis = AppAnimation.Duration.Quick,
+                                    easing = AppAnimation.Easings.EmphasizedDecelerate
+                                )
+                            )
+                        },
+                        popExitTransition = {
+                            fadeOut(tween(durationMillis = AppAnimation.Duration.Instant))
+                        }
+                    ) {
+                        GameAssetViewerScreen(onBack = { navController.popBackStack() })
+                    }
+                    composable(
+                        route = "live2d/view/{modelId}?name={name}",
+                        arguments = listOf(
+                            navArgument("modelId") { type = NavType.StringType },
+                            navArgument("name") {
+                                type = NavType.StringType
+                                defaultValue = ""
+                            }
+                        )
+                    ) {
+                        Live2dViewerScreen(
                             onBack = { navController.popBackStack() }
                         )
                     }
@@ -847,11 +1145,36 @@ fun AppContent() {
                 }
 
                 // 只有当悬浮窗未开启时才在应用内显示立绘
-                // 显示条件：figureUrl 非空（网络立绘回退）或 sdResourceId 非空（SD 资源直接渲染）
-                val overlayEnabledForChibi by MainActivity.overlayState.collectAsState()
+                // 显示条件：figureUrl 非空（网络立绘回退）或 webChibiUrl 非空（网页 Q版小人回退）
+                // 或 sdResourceId 非空（SD 资源直接渲染）
+                // 路由遮蔽：仅 live2d 查看器（全屏 GL 手势区与小人交互冲突）。
+                // 今日秘书舰系列页（secretary_*）此前被整体遮蔽，导致"点击打开今日秘书舰
+                // 界面 SD 小人异常消失"，且秘书舰设置页的大小滑块因此失去实时预览——
+                // 小人正是这些页面的操作主体，应保持可见（2026-10-24 解除遮蔽）。
+                val overlayEnabledForChibi by secretaryViewModel.overlayRunning.collectAsStateWithLifecycle()
                 val hasChibiContent = secretaryState.figureUrl.isNotEmpty() ||
-                    secretaryState.sdResourceId.isNotEmpty()
-                if (hasChibiContent && !overlayEnabledForChibi) {
+                    secretaryState.webChibiUrl.isNotEmpty() ||
+                    secretaryState.sdResourceId.isNotEmpty() ||
+                    // 只有游戏导入的 SD、没设置 pin 也没网络立绘时也要显示
+                    secretaryState.sdAvailable
+                val currentRoute = currentDestination?.route
+                val routeAllowsChibi = currentRoute?.startsWith("live2d") != true &&
+                    currentRoute?.startsWith("gameimport/view") != true
+
+                // 【退场降载】隐藏要瞬时（否则小人会盖在全屏查看器上），但「重新显示」推迟到
+                // pop 转场结束之后：小人是 GLSurfaceView，重新挂载 = 新建 EGL 上下文 + Spine
+                // 纹理上传，压在退场动画的帧预算里就是那段顿挫。首次组合时保持 true，
+                // 不拖慢冷启动后小人的出现。
+                var chibiRevealReady by remember { mutableStateOf(true) }
+                LaunchedEffect(routeAllowsChibi) {
+                    if (!routeAllowsChibi) {
+                        chibiRevealReady = false
+                    } else if (!chibiRevealReady) {
+                        delay(ChibiRemountDelayMillis)
+                        chibiRevealReady = true
+                    }
+                }
+                if (hasChibiContent && !overlayEnabledForChibi && routeAllowsChibi && chibiRevealReady) {
                     SecretaryChibiOverlay(
                         figureUrl = secretaryState.figureUrl,
                         shipName = secretaryState.shipName,
@@ -864,7 +1187,16 @@ fun AppContent() {
                         selectedSkin = secretaryState.sdSkin,
                         sdScale = secretaryState.sdScale,
                         sdResourceId = secretaryState.sdResourceId,
-                        overlayTouchPassthrough = secretaryState.overlayTouchPassthrough
+                        webChibiUrl = secretaryState.webChibiUrl,
+                        hasSdBundle = secretaryState.sdAvailable,
+                        // 帧率档位与应用外的悬浮窗共用同一设置（用户只在设置页看到一处开关）
+                        frameRate = secretaryState.sdFrameRate,
+                        // 注意：这里**不**传 touchPassthrough。触摸穿透是给系统悬浮窗用的
+                        // （跨应用才需要"窗口不接收事件 + 窗口足够透明"两件事），而本分支只在
+                        // 悬浮窗未挂上时渲染，且小人是 AndroidView 里的 GLSurfaceView——
+                        // 即使它不消费事件，Compose 命中测试仍把它当最上层节点，下层页面
+                        // 拿不到手势。真正的应用内穿透要靠"抓帧换静帧"那套（见
+                        // SecretaryChibiOverlay 的 interactive 分支），与窗口级开关无关。
                     )
                 }
 

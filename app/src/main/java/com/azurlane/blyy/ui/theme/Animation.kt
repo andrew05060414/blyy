@@ -9,6 +9,7 @@ import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.SpringSpec
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -20,8 +21,16 @@ import androidx.compose.ui.platform.LocalContext
 object AppAnimation {
     
     object Duration {
+        /** 微交互 — Tab 同级切换淡出、快速状态淡出 */
+        const val Micro = 90
         const val Instant = 100
+        /** 快速 — 按压缩放、小型状态切换、查看器轻量入场 */
+        const val Quick = 150
         const val Fast = 200
+        /** 中速 — 悬浮小人出入场、语音页轻反馈 */
+        const val Medium = 250
+        /** 平滑 — 通用状态过渡（介于 Fast 与 Normal 之间） */
+        const val Smooth = 300
         const val Normal = 350
         const val Slow = 500
         const val VerySlow = 800
@@ -41,18 +50,15 @@ object AppAnimation {
         /** EaseInOutSine — 平滑的正弦进出，用于呼吸/光晕等循环动画 */
         val EaseInOutSine = CubicBezierEasing(0.37f, 0f, 0.63f, 1f)
 
-        val Emphasized = Easing { f ->
-            val x = f * 1.1f
-            x * x * (3.5f - 2f * x)
-        }
-        
-        val EmphasizedDecelerate = Easing { f ->
-            1f - (1f - f) * (1f - f) * (1f - f)
-        }
-        
-        val EmphasizedAccelerate = Easing { f ->
-            f * f * f
-        }
+        // ── Material 3 规范缓动（官方三次贝塞尔，替代旧多项式近似）──
+        // Emphasized: 标准强调曲线 — 快出缓入，用于常规状态过渡
+        val Emphasized = CubicBezierEasing(0.2f, 0f, 0f, 1f)
+
+        // EmphasizedDecelerate: 强调进入 — 高速起步、长尾减速，元素入场
+        val EmphasizedDecelerate = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1f)
+
+        // EmphasizedAccelerate: 强调退出 — 缓慢起步、加速离场，元素退场
+        val EmphasizedAccelerate = CubicBezierEasing(0.3f, 0f, 0.8f, 0.15f)
         
         val Decelerate = Easing { f -> 1f - (1f - f) * (1f - f) }
         
@@ -121,6 +127,15 @@ object AppAnimation {
         val Snappy = spring<Float>(
             dampingRatio = Spring.DampingRatioMediumBouncy,
             stiffness = Spring.StiffnessMedium
+        )
+
+        /**
+         * 跨类型 spring 变体 — 与 [Gentle] 同参（dampingRatio=0.9, stiffness=MediumLow）。
+         * spring&lt;T&gt; 的类型在调用点推断，供 IntOffset/Int 等无法复用 Float 令牌的场景使用。
+         */
+        fun <T> gentle(): SpringSpec<T> = spring(
+            dampingRatio = 0.9f,
+            stiffness = Spring.StiffnessMediumLow
         )
     }
     

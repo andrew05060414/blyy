@@ -93,7 +93,10 @@ app/src/main/java/com/azurlane/blyy/
 │   │   ├── AssistantConfigScreen.kt
 │   │   ├── JiuxinChatScreen.kt
 │   │   ├── JiuxinConfigScreen.kt
-│   │   ├── Live2DScreen.kt
+│   │   ├── live2d/              # Live2D 皮肤库（本地导入 + 模型库 + 查看器）
+│   │   ├── gameimport/          # 游戏资源导入（Live2D/SD/动态皮肤/立绘，独立功能）
+│   │   │   ├── Live2dLibraryScreen.kt
+│   │   │   └── Live2dViewerScreen.kt
 │   │   ├── GalleryScreen.kt
 │   │   ├── GuessByImageScreen.kt
 │   │   └── GuessByVoiceScreen.kt
@@ -111,7 +114,7 @@ app/src/main/java/com/azurlane/blyy/
 └── viewmodel/                # ViewModel 层
     ├── PlayerViewModel.kt
     ├── VoiceViewModel.kt
-    ├── Live2DViewModel.kt
+    ├── Live2dViewModel.kt      # Live2D 皮肤库（Live2dViewerViewModel 为查看器）
     └── JiuxinViewModel.kt
 ```
 

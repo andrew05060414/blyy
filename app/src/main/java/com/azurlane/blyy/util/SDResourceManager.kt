@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.util.Log
+import com.azurlane.blyy.util.gameimport.AssetMetaStore
 import androidx.compose.runtime.mutableStateOf
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -37,6 +38,21 @@ object SDResourceManager {
     /** 自定义资源存放子目录名 */
     private const val CUSTOM_DIR = "custom"
 
+    /** 游戏资源导入的 SD 目录（与 GameAssetKind.SD_CHAR 的库根一致） */
+    private const val IMPORTED_SD_DIR = "game_assets/char"
+
+    /** 游戏导入资源的 id 前缀（避免与 blhx_sd 下的目录重名） */
+    private const val GAME_ID_PREFIX = "game/"
+
+    /**
+     * 自定义资源导入的最大递归扫描深度。
+     *
+     * 用户选择的源目录可能并非资源文件的直接父目录（如选择了上一级目录，
+     * 资源在 `<选中>/xxx/<舰娘>/<皮肤>/` 第 3 层），旧版 maxDepth=3 扫不到更深的
+     * .skel 导致"选择正确文件夹后导入失败"。取 5 层覆盖常见嵌套结构。
+     */
+    private const val MAX_IMPORT_DEPTH = 5
+
     /** manifest.json 中可声明的资源元数据文件名 */
     private const val META_FILE = "meta.json"
 
@@ -49,6 +65,15 @@ object SDResourceManager {
     private var resourceList: List<SDResource>? = null
 
     private val lock = Any()
+
+    /**
+     * 资源 id → 中文舰名（由 [Live2dNameResolver] 在构造时注册）。
+     *
+     * 游戏导入的 SD 目录名是拼音（`boge` / `2b_2`），需要同一套反查表还原成舰名，
+     * 秘书舰才能据此联动语音与立绘。未注册时返回 null（不猜）。
+     */
+    @Volatile
+    var shipNameProvider: ((assetId: String) -> String?)? = null
 
     /**
      * 资源索引修订号（可观察）。
@@ -93,7 +118,9 @@ object SDResourceManager {
      */
     fun resolveByShipName(context: Context, shipName: String, skinName: String? = null): SDResource? {
         if (shipName.isBlank()) return null
-        val assetInfo = LocalSdResolver.resolve(context, shipName, skinName) ?: return null
+        val assetInfo = LocalSdResolver.resolve(context, shipName, skinName)
+            ?: return resolveImportedByShipName(context, shipName)
+        // 注意：assetInfo 非空时继续走下面的本地库转换
         // 从 SdAssetInfo 构建 SDResource（舰名匹配模式）
         val dir = File(assetInfo.dirPath)
         val resourceId = dir.parentFile?.name ?: dir.name
@@ -118,6 +145,28 @@ object SDResourceManager {
             previewPath = previewPath,
             shipName = shipName
         )
+    }
+
+    /**
+     * 舰名 → 游戏导入的 SD（`blhx_sd` 里没有该舰娘时的回退）。
+     *
+     * 匹配顺序：资源自带的中文舰名（[shipNameProvider]）> 拼音与目录名。
+     */
+    private fun resolveImportedByShipName(context: Context, shipName: String): SDResource? {
+        val imported = ensureIndex(context).values.filter { it.source == SDResourceSource.GAME_IMPORT }
+        if (imported.isEmpty()) return null
+
+        imported.firstOrNull { it.shipName == shipName }?.let { return it }
+
+        val pinyin = runCatching { PinyinHelper.toPinyin(shipName) }
+            .getOrDefault("")
+            .lowercase()
+            .filter { it.isLetterOrDigit() }
+        if (pinyin.isEmpty()) return null
+        return imported.firstOrNull { resource ->
+            val id = resource.id.removePrefix(GAME_ID_PREFIX).lowercase()
+            id == pinyin || id.startsWith("${pinyin}_")
+        }
     }
 
     /**
@@ -183,7 +232,7 @@ object SDResourceManager {
      * 导入自定义 SD 资源。
      *
      * 从用户通过 SAF 选择的源目录中扫描 .skel/.atlas/.png 文件，
-     * 按原文件名复制到 `blhx_sd/custom/<resourceName>/` 目录。
+     * 按原始目录结构复制到 `blhx_sd/custom/<resourceName>/` 目录。
      *
      * 与 [SdResourceOrganizer] 不同：
      * - 不做舰名拼音分类
@@ -214,17 +263,21 @@ object SDResourceManager {
         }
         val treeUri = DocumentsContract.buildDocumentUriUsingTree(sourceTreeUri, treeDocId)
 
-        // 1. 扫描源目录收集文件
-        val allFiles = mutableListOf<Pair<Uri, String>>()
-        collectFiles(resolver, sourceTreeUri, treeUri, allFiles, maxDepth = 3)
+        // 1. 扫描源目录收集文件（保留相对路径，按原始目录结构复制）
+        val allFiles = mutableListOf<ImportFile>()
+        collectFiles(resolver, sourceTreeUri, treeUri, allFiles, relDir = "", maxDepth = MAX_IMPORT_DEPTH)
 
         // 2. 筛选有效 SD 资源文件（.skel / .atlas / .png / .webp / .jpg）
-        val sdFiles = allFiles.filter { (uri, name) ->
-            isSkelFile(name) || isAtlasFile(name) || isImageFile(name)
+        val sdFiles = allFiles.filter { file ->
+            isSkelFile(file.name) || isAtlasFile(file.name) || isImageFile(file.name)
         }
 
         if (sdFiles.isEmpty()) {
-            return@withContext ImportResult(false, "未在源目录中发现任何 SD 资源文件（.skel/.atlas/.png）")
+            return@withContext ImportResult(
+                false,
+                "未在源目录中发现任何 SD 资源文件（.skel/.atlas/.png），共扫描 ${allFiles.size} 个文件；" +
+                    "请确认文件夹内包含资源文件，或直接选择资源所在文件夹"
+            )
         }
 
         Log.i(TAG, "importCustomResource: 发现 ${sdFiles.size} 个资源文件")
@@ -241,26 +294,28 @@ object SDResourceManager {
             return@withContext ImportResult(false, "无法创建目录：$destDir")
         }
 
-        // 4. 复制文件
+        // 4. 复制文件（保留相对目录结构）
         var copied = 0
         val total = sdFiles.size
-        for ((uri, fileName) in sdFiles) {
+        for (file in sdFiles) {
             coroutineContext.ensureActive()
-            val dstFile = File(destDir, fileName)
+            // 按原始相对路径复制，不平铺：atlas 以相对路径引用 png，平铺会破坏引用关系；
+            // 嵌套结构（资源/皮肤/文件）也需保留，LocalSdResolver 才能识别皮肤子目录
+            val dstFile = File(destDir, file.relPath)
             dstFile.parentFile?.mkdirs()
             try {
-                resolver.openInputStream(uri)?.use { input ->
+                resolver.openInputStream(file.uri)?.use { input ->
                     dstFile.outputStream().use { output ->
                         input.copyTo(output)
                     }
                 } ?: run {
-                    Log.w(TAG, "importCustomResource: 无法打开输入流 $uri")
+                    Log.w(TAG, "importCustomResource: 无法打开输入流 ${file.uri}")
                     continue
                 }
                 copied++
                 onProgress(copied, total)
             } catch (e: Exception) {
-                Log.e(TAG, "importCustomResource: 复制失败 $fileName", e)
+                Log.e(TAG, "importCustomResource: 复制失败 ${file.relPath}", e)
             }
         }
 
@@ -296,6 +351,15 @@ object SDResourceManager {
         }
     }
 
+    /**
+     * 游戏资源导入完成后调用：让 SD 资源库立刻看到新解出来的小人。
+     *
+     * 只清缓存不写盘，下一次 [listAll]/[resolve] 会重新扫描。
+     */
+    fun onGameImportChanged() {
+        refreshIndex()
+    }
+
     /** 强制重建索引。委托 LocalSdResolver.refreshIndex 同步两者 revision。 */
     fun refreshIndex() {
         synchronized(lock) {
@@ -326,38 +390,117 @@ object SDResourceManager {
      * - 每个有效目录生成一个 [SDResource]
      */
     private fun buildIndex(context: Context): Map<String, SDResource> {
-        val rootDir = LocalSdResolver.getResourceDir(context)
-        if (!rootDir.exists() || !rootDir.isDirectory) {
-            Log.w(TAG, "buildIndex: 资源目录不存在 $rootDir")
-            return emptyMap()
-        }
-
         val index = LinkedHashMap<String, SDResource>()
-        val customDir = File(rootDir, CUSTOM_DIR)
 
-        // 1. 扫描根目录下的资源目录（舰娘资源 + 可能的自定义资源）
-        rootDir.listFiles()?.filter { it.isDirectory && it.name != CUSTOM_DIR && it.name != "manifest.json" }
-            ?.forEach { dir ->
-                val resource = scanResourceDir(dir, SDResourceSource.SHIP)
-                if (resource != null) {
-                    index[resource.id] = resource
+        // 【关键】`blhx_sd` 不存在时**不能**直接返回空表：
+        // 新用户往往从没手工放过 SD 资源，只从「游戏资源导入」解过小人。
+        // 旧实现 `if (!rootDir.exists()) return emptyMap()` 会把游戏导入的 SD
+        // 一起丢掉 —— 表现就是「今日秘书舰的 SD 资源库里看不到任何刚导入的小人」。
+        val rootDir = LocalSdResolver.getResourceDir(context)
+        if (rootDir.exists() && rootDir.isDirectory) {
+            val customDir = File(rootDir, CUSTOM_DIR)
+
+            // 1. 扫描根目录下的资源目录（舰娘资源 + 可能的自定义资源）
+            rootDir.listFiles()
+                ?.filter { it.isDirectory && it.name != CUSTOM_DIR && it.name != "manifest.json" }
+                ?.forEach { dir ->
+                    val resource = scanResourceDir(dir, SDResourceSource.SHIP)
+                    if (resource != null) {
+                        index[resource.id] = resource
+                    }
+                }
+
+            // 2. 扫描 custom/ 子目录
+            if (customDir.exists() && customDir.isDirectory) {
+                customDir.listFiles()?.filter { it.isDirectory }?.forEach { dir ->
+                    val resource = scanResourceDir(dir, SDResourceSource.CUSTOM)
+                    if (resource != null) {
+                        // 自定义资源 ID 加 custom/ 前缀避免与舰娘资源冲突
+                        val customId = "custom/${dir.name}"
+                        index[customId] = resource.copy(id = customId)
+                    }
                 }
             }
-
-        // 2. 扫描 custom/ 子目录
-        if (customDir.exists() && customDir.isDirectory) {
-            customDir.listFiles()?.filter { it.isDirectory }?.forEach { dir ->
-                val resource = scanResourceDir(dir, SDResourceSource.CUSTOM)
-                if (resource != null) {
-                    // 自定义资源 ID 加 custom/ 前缀避免与舰娘资源冲突
-                    val customId = "custom/${dir.name}"
-                    index[customId] = resource.copy(id = customId)
-                }
-            }
+        } else {
+            Log.i(TAG, "buildIndex: 本地 SD 目录不存在（只扫游戏导入资源）：$rootDir")
         }
 
-        Log.i(TAG, "buildIndex: 发现 ${index.size} 个资源 from $rootDir")
+        // 3. 游戏资源导入解出来的 SD 小人（只读，id 带 game/ 前缀）
+        val imported = scanImportedResources(context)
+        imported.forEach { resource -> index[resource.id] = resource }
+
+        Log.i(
+            TAG,
+            "buildIndex: 发现 ${index.size} 个资源" +
+                "（本地 ${index.size - imported.size}，游戏导入 ${imported.size}）from $rootDir"
+        )
         return index
+    }
+
+    /**
+     * 扫描 `game_assets/char/` 下由「游戏资源导入」解出的 SD 小人。
+     *
+     * 目录结构（[com.azurlane.blyy.util.gameimport.SpineBundleExtractor] 产物）：
+     * ```
+     * <id>/  <name>.skel  <name>.atlas  <name>_0.png …  spine.json
+     * ```
+     * 多套骨骼（改造 / 换装）在同一目录里，按 `.skel` 名后缀区分皮肤；
+     * 预览图优先用 `spine.json` 里主骨骼的第一页，其次同名 PNG。
+     */
+    private fun scanImportedResources(context: Context): List<SDResource> {
+        val root = File(context.getExternalFilesDir(null), IMPORTED_SD_DIR)
+        if (!root.isDirectory) return emptyList()
+        return root.listFiles()
+            ?.filter { it.isDirectory }
+            ?.mapNotNull { dir ->
+                runCatching { buildImportedResource(dir) }
+                    .onFailure { Log.w(TAG, "解析游戏导入 SD 失败：${dir.name}", it) }
+                    .getOrNull()
+            }
+            .orEmpty()
+    }
+
+    private fun buildImportedResource(dir: File): SDResource? {
+        val files = dir.listFiles().orEmpty()
+        val skelFiles = files.filter { it.isFile && isSkelFile(it.name) }
+        if (skelFiles.isEmpty()) return null
+        val images = files.filter { it.isFile && isImageFile(it.name) }
+
+        val skins = skelFiles.map { skel ->
+            val name = skel.nameWithoutExtension
+            val suffix = if (name.startsWith(dir.name, ignoreCase = true)) {
+                name.substring(dir.name.length).removePrefix("_")
+            } else {
+                ""
+            }
+            val skinName = if (suffix.isEmpty()) "default" else classifySkinSuffix(suffix)
+            SDSkin(
+                name = skinName,
+                displayName = skinDisplayName(skinName),
+                dirPath = dir.absolutePath,
+                assetName = name,
+                type = SDResourceType.SPINE
+            )
+        }.distinctBy { it.name }.sortedBy { it.name }
+        if (skins.isEmpty()) return null
+
+        val meta = runCatching { AssetMetaStore.readSpine(dir) }.getOrNull()
+        val primary = meta?.primary?.takeIf { id -> skins.any { it.assetName == id } }
+            ?: skins.first().assetName
+        val primaryPages = meta?.skeletons?.firstOrNull { it.name == primary }?.pages.orEmpty()
+        val preview = primaryPages.firstOrNull()?.let { File(dir, it) }?.takeIf { it.isFile }?.absolutePath
+            ?: images.firstOrNull { it.nameWithoutExtension == primary }?.absolutePath
+            ?: images.firstOrNull()?.absolutePath
+
+        return SDResource(
+            id = "$GAME_ID_PREFIX${dir.name}",
+            name = dir.name,
+            type = SDResourceType.SPINE,
+            source = SDResourceSource.GAME_IMPORT,
+            skins = skins,
+            previewPath = preview,
+            shipName = shipNameProvider?.invoke(dir.name)
+        )
     }
 
     /**
@@ -517,13 +660,16 @@ object SDResourceManager {
     }
 
     /**
-     * 递归收集目录下的所有文件（SAF 版本）。
+     * 递归收集目录下的所有文件（SAF 版本，记录相对路径）。
+     *
+     * @param relDir 当前目录相对源根目录的路径（根目录传 ""，子目录拼接 "<relDir>/<目录名>"）
      */
     private fun collectFiles(
         resolver: android.content.ContentResolver,
         treeUri: Uri,
         docUri: Uri,
-        out: MutableList<Pair<Uri, String>>,
+        out: MutableList<ImportFile>,
+        relDir: String,
         maxDepth: Int
     ) {
         val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
@@ -549,14 +695,31 @@ object SDResourceManager {
                 val childUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
                 if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
                     if (maxDepth > 0) {
-                        collectFiles(resolver, treeUri, childUri, out, maxDepth - 1)
+                        val childRelDir = if (relDir.isEmpty()) name else "$relDir/$name"
+                        collectFiles(resolver, treeUri, childUri, out, childRelDir, maxDepth - 1)
                     }
                 } else {
-                    out.add(Pair(childUri, name))
+                    out.add(ImportFile(childUri, name, relDir))
                 }
             }
         }
     }
+}
+
+/**
+ * 自定义资源导入扫描到的源文件。
+ *
+ * @property uri 文件 URI（SAF 读取用）
+ * @property name 文件显示名
+ * @property relDir 相对源根目录的目录路径（根目录直下为 ""）
+ */
+private data class ImportFile(
+    val uri: Uri,
+    val name: String,
+    val relDir: String
+) {
+    /** 相对源根目录的完整路径（复制时保留原始目录结构） */
+    val relPath: String get() = if (relDir.isEmpty()) name else "$relDir/$name"
 }
 
 /** 自定义资源导入结果 */

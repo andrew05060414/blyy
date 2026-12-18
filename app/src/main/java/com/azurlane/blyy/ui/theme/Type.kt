@@ -1,10 +1,22 @@
 package com.azurlane.blyy.ui.theme
 
 import androidx.compose.material3.Typography
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+
+/**
+ * 汉字上下留白（CJK 安全行盒）。
+ *
+ * Compose Material3 默认 `includeFontPadding = false`，行盒严格等于 `lineHeight`；
+ * 汉字字形（尤其「游戏资源导入」这种上下都有伸出笔画的名字）会顶到行盒边缘，
+ * 在部分机型 / 系统字体缩放比例下被裁掉字头字尾。显式打开字体留白，
+ * 把 ascent/descent 的余量还给字形，从根上消除「字体上下裁切」。
+ */
+fun TextStyle.withCjkLinePadding(): TextStyle =
+    copy(platformStyle = PlatformTextStyle(includeFontPadding = true))
 
 private fun baseStyle(
     size: androidx.compose.ui.unit.TextUnit,
@@ -98,12 +110,13 @@ object AppTypography {
     )
     
     // ==================== 正文主体字体 ====================
+    // CJK 优化：正值字距源自拉丁字母排版的 M3 默认，中文方块字会显松散，正文族整体收紧
     val BodyLarge = TextStyle(
         fontFamily = FontFamily.Default,
         fontWeight = FontWeight.Normal,
         fontSize = 16.sp,
         lineHeight = 24.sp,
-        letterSpacing = 0.5.sp
+        letterSpacing = 0.15.sp
     )
     
     val BodyMedium = TextStyle(
@@ -111,7 +124,7 @@ object AppTypography {
         fontWeight = FontWeight.Normal,
         fontSize = 14.sp,
         lineHeight = 20.sp,
-        letterSpacing = 0.25.sp
+        letterSpacing = 0.1.sp
     )
     
     val BodySmall = TextStyle(
@@ -119,7 +132,7 @@ object AppTypography {
         fontWeight = FontWeight.Normal,
         fontSize = 12.sp,
         lineHeight = 16.sp,
-        letterSpacing = 0.4.sp
+        letterSpacing = 0.15.sp
     )
     
     // ==================== 标签字体 ====================
@@ -136,7 +149,7 @@ object AppTypography {
         fontWeight = FontWeight.Medium,
         fontSize = 12.sp,
         lineHeight = 16.sp,
-        letterSpacing = 0.5.sp
+        letterSpacing = 0.3.sp
     )
     
     val LabelSmall = TextStyle(
@@ -144,7 +157,7 @@ object AppTypography {
         fontWeight = FontWeight.Medium,
         fontSize = 11.sp,
         lineHeight = 16.sp,
-        letterSpacing = 0.5.sp
+        letterSpacing = 0.3.sp
     )
 
     // ==================== 说明文字 Caption ====================
@@ -153,7 +166,7 @@ object AppTypography {
         fontWeight = FontWeight.Normal,
         fontSize = 12.sp,
         lineHeight = 16.sp,
-        letterSpacing = 0.4.sp
+        letterSpacing = 0.15.sp
     )
 
     val CaptionMedium = TextStyle(
@@ -161,7 +174,7 @@ object AppTypography {
         fontWeight = FontWeight.Normal,
         fontSize = 11.sp,
         lineHeight = 14.sp,
-        letterSpacing = 0.5.sp
+        letterSpacing = 0.2.sp
     )
 
     val CaptionSmall = TextStyle(
@@ -169,7 +182,7 @@ object AppTypography {
         fontWeight = FontWeight.Normal,
         fontSize = 10.sp,
         lineHeight = 12.sp,
-        letterSpacing = 0.5.sp
+        letterSpacing = 0.2.sp
     )
     
     // ==================== 自定义样式 ====================

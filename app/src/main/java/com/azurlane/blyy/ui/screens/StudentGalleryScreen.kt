@@ -2,6 +2,7 @@ package com.azurlane.blyy.ui.screens
 
 import android.app.Activity
 import android.content.pm.ActivityInfo
+import android.os.Build
 import android.util.Log
 import android.view.GestureDetector
 import android.view.MotionEvent
@@ -85,6 +86,7 @@ import com.azurlane.blyy.util.MediaDownloader
 import kotlinx.coroutines.withContext
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
+import android.util.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.ui.graphics.asImageBitmap
 import java.util.concurrent.ConcurrentHashMap
@@ -101,12 +103,22 @@ private val TabFadeOutSpec = tween<Float>(AppAnimation.Duration.Fast)
 private val TabSlideInSpec = tween<androidx.compose.ui.unit.IntOffset>(AppAnimation.Duration.Normal)
 private val TabSlideOutSpec = tween<androidx.compose.ui.unit.IntOffset>(AppAnimation.Duration.Fast)
 
+/** 缩略图降采样目标边界（px）：展示区约 120dp，512px 在 4x 密度屏也足够清晰 */
+private const val VIDEO_THUMB_MAX_DIMEN = 512
+
 /**
- * 视频缩略图内存缓存 — 缓存 MediaMetadataRetriever 提取的视频首帧
+ * 视频缩略图内存缓存 — 缓存 MediaMetadataRetriever 提取的视频首帧（已降采样）
  *
- * key = 视频 URL，value = Bitmap（可能为 null 表示提取失败，避免重复尝试）
+ * 使用 LruCache 限容（约 1/8 最大堆内存）：此前是无界 ConcurrentHashMap 且缓存
+ * 原始分辨率首帧（720p 单帧 3-8MB），浏览几十个视频即可累积数百 MB 堆内存引发 OOM。
+ * value 为 [ThumbnailState]（Success/Failed），Failed 也占位计入缓存以避免重复尝试。
  */
-private val videoThumbnailCache = ConcurrentHashMap<String, Bitmap?>()
+private val videoThumbnailCache = object : LruCache<String, ThumbnailState>(
+    (Runtime.getRuntime().maxMemory() / 8).toInt().coerceAtLeast(4 * 1024 * 1024)
+) {
+    override fun sizeOf(key: String, value: ThumbnailState): Int =
+        (value as? ThumbnailState.Success)?.bitmap?.byteCount ?: 1
+}
 
 /**
  * 异步加载视频缩略图（首帧）
@@ -118,20 +130,38 @@ private val videoThumbnailCache = ConcurrentHashMap<String, Bitmap?>()
  * @return 首帧 Bitmap，提取失败返回 null
  */
 private suspend fun loadVideoThumbnail(videoUrl: String): Bitmap? {
-    videoThumbnailCache[videoUrl]?.let { return it }
+    (videoThumbnailCache.get(videoUrl) as? ThumbnailState.Success)?.let { return it.bitmap }
     return withContext(Dispatchers.IO) {
         val retriever = MediaMetadataRetriever()
         try {
             // gamekee CDN 需要Referer头，否则可能返回403
             val headers = mapOf("Referer" to "https://www.gamekee.com/")
             retriever.setDataSource(videoUrl, headers)
-            val bitmap = retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-            videoThumbnailCache[videoUrl] = bitmap
+            // 降采样后缓存：原分辨率首帧单帧可达数 MB，缓存无界时是明确的 OOM 风险
+            // getScaledFrameAtTime 为 API 27+ 接口；低版本直接走 getFrameAtTime（NoSuchMethodError 是
+            // Error 而非 Exception，下方 catch 捕获不到，必须先用 SDK_INT 守卫）
+            val bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                try {
+                    retriever.getScaledFrameAtTime(
+                        0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                        VIDEO_THUMB_MAX_DIMEN, VIDEO_THUMB_MAX_DIMEN
+                    )
+                } catch (e: Exception) {
+                    // 部分机型/视频流不支持 getScaledFrameAtTime，回退到原接口
+                    retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                }
+            } else {
+                retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            }
+            videoThumbnailCache.put(
+                videoUrl,
+                if (bitmap != null) ThumbnailState.Success(bitmap) else ThumbnailState.Failed
+            )
             Log.d(TAG, "Video thumbnail extracted: $videoUrl, success=${bitmap != null}")
             bitmap
         } catch (e: Exception) {
             Log.w(TAG, "Failed to extract video thumbnail: $videoUrl — ${e.message}")
-            videoThumbnailCache[videoUrl] = null // 缓存失败结果，避免重复尝试
+            videoThumbnailCache.put(videoUrl, ThumbnailState.Failed) // 缓存失败结果，避免重复尝试
             null
         } finally {
             try { retriever.release() } catch (_: Exception) {}
@@ -157,15 +187,10 @@ private sealed class ThumbnailState {
 @Composable
 private fun rememberVideoThumbnail(videoUrl: String): ThumbnailState {
     return produceState<ThumbnailState>(ThumbnailState.Loading, videoUrl) {
-        // 先查缓存：命中（含 null 失败结果）则直接返回，避免重复网络请求
-        val cached = videoThumbnailCache[videoUrl]
-        value = when {
-            cached != null -> ThumbnailState.Success(cached)
-            videoThumbnailCache.containsKey(videoUrl) -> ThumbnailState.Failed
-            else -> {
-                val bitmap = loadVideoThumbnail(videoUrl)
-                if (bitmap != null) ThumbnailState.Success(bitmap) else ThumbnailState.Failed
-            }
+        // 先查缓存：命中（含 Failed 失败占位）则直接返回，避免重复网络请求
+        value = videoThumbnailCache.get(videoUrl) ?: run {
+            val bitmap = loadVideoThumbnail(videoUrl)
+            if (bitmap != null) ThumbnailState.Success(bitmap) else ThumbnailState.Failed
         }
     }.value
 }
@@ -178,7 +203,11 @@ fun StudentGalleryScreen(
     avatarUrl: String,
     state: StudentGalleryState,
     viewModel: StudentGalleryViewModel,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    /** 顶栏副标题：学生档案是「学生画廊」，星原档案传「星原图集」 */
+    subtitle: String = "学生画廊",
+    /** 下载目录名：不同档案的图集分开放，避免混在同一文件夹 */
+    downloadFolder: String = "StudentGallery"
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -200,7 +229,7 @@ fun StudentGalleryScreen(
 
     // downloadImage 包装为 val，避免每次重组重新分配闭包
     // 预编译正则常量，避免每次调用都重新解析 Regex
-    val downloadImage = remember(scope, context, studentName) {
+    val downloadImage = remember(scope, context, studentName, downloadFolder) {
         { url: String, description: String ->
             scope.launch {
                 val safeName = description.ifBlank { url.hashCode().toString() }
@@ -208,7 +237,7 @@ fun StudentGalleryScreen(
                     .take(40)
                 val fileName = "${studentName}_${safeName}.png"
                 when (val result = MediaDownloader.download(
-                    context, url, fileName, "${MediaDownloader.ROOT_DIR}/StudentGallery"
+                    context, url, fileName, "${MediaDownloader.ROOT_DIR}/$downloadFolder"
                 )) {
                     is MediaDownloader.Result.Success -> Toast.makeText(
                         context,
@@ -230,7 +259,7 @@ fun StudentGalleryScreen(
         Column(modifier = Modifier.fillMaxSize()) {
             BlyyTopBar(
                 title = studentName,
-                subtitle = "学生画廊",
+                subtitle = subtitle,
                 onBackClick = onBack
             )
 
@@ -267,7 +296,7 @@ fun StudentGalleryScreen(
                         BlyyEmptyState(
                             icon = Icons.Rounded.BrokenImage,
                             title = "暂无画廊数据",
-                            description = "无法获取该学生的画廊资源，请稍后重试",
+                            description = "无法获取该条目的画廊资源，请稍后重试",
                             actionLabel = "返回",
                             onAction = onBack
                         )
@@ -910,510 +939,3 @@ private fun VideoItemCard(
     }
 }
 
-/**
- * 全屏图片查看器 — 支持缩放、关闭、下载
- */
-@Composable
-private fun ImageViewerOverlay(
-    imageUrl: String,
-    onDismiss: () -> Unit,
-    onDownload: () -> Unit
-) {
-    val context = LocalContext.current
-    val isDark = LocalIsDark.current
-    val glassSurface = if (isDark) AppColors.GlassSurfaceDark else AppColors.GlassSurfaceLight
-
-    // 图片加载状态追踪
-    var isImageLoading by remember { mutableStateOf(true) }
-    var hasImageError by remember { mutableStateOf(false) }
-
-    val request = remember(imageUrl) {
-        ImageRequest.Builder(context)
-            .data(imageUrl)
-            .crossfade(true)
-            .listener(
-                onStart = { isImageLoading = true; hasImageError = false },
-                onSuccess = { _, _ -> isImageLoading = false; hasImageError = false },
-                onError = { _, _ -> isImageLoading = false; hasImageError = true }
-            )
-            .build()
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.95f))
-    ) {
-        ZoomableImage(
-            model = request,
-            contentDescription = "画廊图片预览",
-            modifier = Modifier.fillMaxSize(),
-            contentScale = ContentScale.Fit,
-            error = rememberVectorPainter(Icons.Rounded.BrokenImage),
-            placeholder = rememberVectorPainter(Icons.Rounded.Image)
-        )
-
-        // 加载中指示器
-        if (isImageLoading) {
-            Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center
-            ) {
-                CircularProgressIndicator(
-                    color = Color.White.copy(alpha = 0.8f),
-                    strokeWidth = 3.dp
-                )
-            }
-        }
-
-        // 加载失败提示
-        if (hasImageError) {
-            Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center
-            ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(
-                        imageVector = Icons.Rounded.BrokenImage,
-                        contentDescription = "加载失败",
-                        tint = Color.White.copy(alpha = 0.5f),
-                        modifier = Modifier.size(48.dp)
-                    )
-                    Spacer(modifier = Modifier.height(AppSpacing.Sm))
-                    Text(
-                        text = "图片加载失败",
-                        style = AppTypography.LabelMedium,
-                        color = Color.White.copy(alpha = 0.6f)
-                    )
-                }
-            }
-        }
-
-        // 顶部操作栏 — 关闭 + 下载
-        Row(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .windowInsetsPadding(WindowInsets.statusBars)
-                .padding(horizontal = AppSpacing.Lg, vertical = AppSpacing.Md),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Surface(
-                onClick = onDismiss,
-                shape = CircleShape,
-                color = glassSurface.copy(alpha = 0.9f),
-                tonalElevation = AppSpacing.Elevation.Sm,
-                modifier = Modifier.size(44.dp)
-            ) {
-                Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "关闭",
-                        tint = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-            }
-
-            Surface(
-                onClick = onDownload,
-                shape = CircleShape,
-                color = glassSurface.copy(alpha = 0.9f),
-                tonalElevation = AppSpacing.Elevation.Sm,
-                modifier = Modifier.size(44.dp)
-            ) {
-                Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Download,
-                        contentDescription = "下载",
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                }
-            }
-        }
-
-        // 底部提示
-        Text(
-            text = "双击缩放 · 双指缩放 · 长按下载",
-            style = AppTypography.LabelSmall,
-            color = Color.White.copy(alpha = 0.6f),
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .windowInsetsPadding(WindowInsets.navigationBars)
-                .padding(bottom = AppSpacing.Lg)
-        )
-    }
-}
-
-/**
- * 全屏视频播放器 — 使用 ExoPlayer + ResolvingDataSource 突破 gamekee 防盗链
- *
- * - 自动根据视频 URL 域名注入 Referer（gamekee / biligame）
- * - 支持播放/暂停/拖动进度/快进快退，PlayerView 提供原生控件
- * - 播放器在 Overlay 关闭时自动释放，避免内存泄漏
- * - 加载中显示进度环，播放失败显示错误提示
- */
-@UnstableApi
-@Composable
-private fun VideoPlayerOverlay(
-    videoUrl: String,
-    videoTitle: String,
-    videoDescription: String = "",
-    onDismiss: () -> Unit
-) {
-    val context = LocalContext.current
-    val activity = context as? Activity
-    val isDark = LocalIsDark.current
-    val glassSurface = if (isDark) AppColors.GlassSurfaceDark else AppColors.GlassSurfaceLight
-    val hapticFeedback = rememberBlyyHaptics()
-    val configuration = LocalConfiguration.current
-
-    // 横屏时使用更贴合的宽高比，竖屏时 16:9 居中
-    // forceLandscape 为 true 时即时切换布局，无需等待旋转动画完成
-    var forceLandscape by remember { mutableStateOf(false) }
-    val isLandscape = forceLandscape || configuration.screenWidthDp > configuration.screenHeightDp
-
-    // 播放器状态
-    var isBuffering by remember { mutableStateOf(true) }
-    var playbackError by remember { mutableStateOf<String?>(null) }
-    var isControllerVisible by remember { mutableStateOf(true) }
-
-    // 进入时锁定竖屏并保存原始方向，退出时恢复（覆盖所有退出路径）
-    DisposableEffect(Unit) {
-        val originalOrientation =
-            activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-        onDispose {
-            activity?.requestedOrientation = originalOrientation
-        }
-    }
-
-    // 响应横屏切换
-    LaunchedEffect(forceLandscape) {
-        activity?.requestedOrientation = if (forceLandscape)
-            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        else
-            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-    }
-
-    // 创建 ExoPlayer — 使用 ResolvingDataSource 按域名注入 Referer
-    // B5 修复：remember 中只做构建（纯构造无副作用），setMediaItem/prepare/play
-    // 移入下方 DisposableEffect，避免副作用在组合期执行且无法被清理
-    val exoPlayer = remember(videoUrl) {
-        val httpDataSourceFactory = DefaultHttpDataSource.Factory()
-            .setUserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
-            .setConnectTimeoutMs(20000)
-            .setReadTimeoutMs(20000)
-            .setAllowCrossProtocolRedirects(true)
-
-        val resolvingFactory = ResolvingDataSource.Factory(httpDataSourceFactory) { dataSpec ->
-            val host = dataSpec.uri.host ?: ""
-            val referer = when {
-                host.contains("gamekee") -> "https://www.gamekee.com/"
-                host.contains("biligame") || host.contains("hdslb") -> "https://wiki.biligame.com/"
-                else -> "https://www.google.com/"
-            }
-            dataSpec.withAdditionalHeaders(mapOf("Referer" to referer))
-        }
-
-        val dataSourceFactory = DefaultDataSource.Factory(context, resolvingFactory)
-        val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
-
-        // 音频属性 — 标记为电影类型，让系统正确路由音频并与其他应用协调焦点
-        val audioAttributes = AudioAttributes.Builder()
-            .setUsage(C.USAGE_MEDIA)
-            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
-            .build()
-
-        ExoPlayer.Builder(context)
-            .setAudioAttributes(audioAttributes, true)  // true = 自动管理音频焦点
-            .setHandleAudioBecomingNoisy(true)           // 耳机拔出时自动暂停
-            .setMediaSourceFactory(mediaSourceFactory)
-            .build()
-    }
-
-    // 生命周期管理：监听播放状态 + 退后台自动暂停/回前台续播（B5 修复）+ 释放播放器
-    // B5 修复：LifecycleOwner 须在组合期获取（DisposableEffect 体不是 @Composable 上下文）
-    val lifecycleOwner = LocalLifecycleOwner.current
-
-    DisposableEffect(exoPlayer) {
-        val listener = object : Player.Listener {
-            override fun onPlaybackStateChanged(state: Int) {
-                isBuffering = state == Player.STATE_BUFFERING
-                if (state == Player.STATE_READY) {
-                    playbackError = null
-                }
-                if (state == Player.STATE_ENDED) {
-                    exoPlayer.playWhenReady = false
-                }
-            }
-
-            override fun onPlayerError(error: PlaybackException) {
-                Log.e(TAG, "Video playback error: ${error.message}", error)
-                isBuffering = false
-                playbackError = when (error.errorCodeName) {
-                    "ERROR_CODE_IO_NETWORK_CONNECTION_FAILED",
-                    "ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT" -> "网络连接失败，请检查网络后重试"
-                    "ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE",
-                    "ERROR_CODE_IO_BAD_HTTP_STATUS" -> "视频资源无法访问（可能被防盗链拦截）"
-                    "ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED",
-                    "ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED" -> "视频格式不受支持"
-                    else -> error.message ?: "视频播放失败"
-                }
-            }
-        }
-        exoPlayer.addListener(listener)
-
-        // B5 修复：退到后台时暂停视频（原先继续出声），回到前台按离开时的播放状态续播
-        var wasPlayingWhenStopped = false
-        val lifecycleObserver = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_STOP -> {
-                    wasPlayingWhenStopped = exoPlayer.isPlaying
-                    exoPlayer.pause()
-                }
-                Lifecycle.Event.ON_START -> {
-                    if (wasPlayingWhenStopped) exoPlayer.play()
-                }
-                else -> Unit
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
-
-        // 首次挂载（或 videoUrl 变化重建播放器）时启动播放 — 原先写在 remember 内的副作用移到此处
-        exoPlayer.setMediaItem(MediaItem.fromUri(videoUrl))
-        exoPlayer.prepare()
-        exoPlayer.playWhenReady = true
-
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
-            exoPlayer.removeListener(listener)
-            exoPlayer.release()
-            Log.d(TAG, "Video player released")
-        }
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.97f))
-    ) {
-        // 视频播放区域 — 横屏全屏，竖屏 16:9 居中
-        AndroidView(
-            factory = { ctx ->
-                PlayerView(ctx).apply {
-                    player = exoPlayer
-                    useController = true
-                    // 禁用内置触摸隐藏，避免与下方点击监听器冲突导致控件闪烁
-                    // （内置 onHideOnTouch 在 ACTION_DOWN 隐藏，performClick 又显示 = 闪回）
-                    setControllerHideOnTouch(false)
-                    // 5 秒无操作自动隐藏控件
-                    setControllerShowTimeoutMs(5000)
-                    setShowNextButton(false)
-                    setShowPreviousButton(false)
-                    setShowFastForwardButton(true)
-                    setShowRewindButton(true)
-                    setShowSubtitleButton(false)
-                    resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
-                    layoutParams = FrameLayout.LayoutParams(
-                        FrameLayout.LayoutParams.MATCH_PARENT,
-                        FrameLayout.LayoutParams.MATCH_PARENT
-                    )
-                    setControllerVisibilityListener(
-                        PlayerView.ControllerVisibilityListener { visibility ->
-                            isControllerVisible = visibility == View.VISIBLE
-                        }
-                    )
-                    // 手势处理：单击切换控件显隐，双击暂停/播放
-                    // 使用 GestureDetector + setOnTouchListener 替代 setOnClickListener
-                    // （PlayerView 重写 onTouchEvent 未调用 super，performClick 不触发）
-                    val gestureDetector = GestureDetector(ctx, object : GestureDetector.SimpleOnGestureListener() {
-                        override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
-                            if (isControllerVisible) hideController() else showController()
-                            return true
-                        }
-
-                        override fun onDoubleTap(e: MotionEvent): Boolean {
-                            if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
-                            showController()
-                            return true
-                        }
-                    })
-                    setOnTouchListener { _, event ->
-                        gestureDetector.onTouchEvent(event)
-                        true
-                    }
-                }
-            },
-            modifier = Modifier
-                .then(
-                    if (isLandscape) {
-                        Modifier.fillMaxSize()
-                    } else {
-                        Modifier.fillMaxWidth().aspectRatio(16f / 9f)
-                    }
-                )
-                .align(Alignment.Center)
-        )
-
-        // 缓冲指示器
-        if (isBuffering && playbackError == null) {
-            Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center
-            ) {
-                CircularProgressIndicator(
-                    color = Color.White.copy(alpha = 0.9f),
-                    strokeWidth = 3.dp
-                )
-            }
-        }
-
-        // 错误提示
-        if (playbackError != null) {
-            Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.padding(horizontal = AppSpacing.Lg)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.ErrorOutline,
-                        contentDescription = "播放失败",
-                        tint = Color.White.copy(alpha = 0.7f),
-                        modifier = Modifier.size(48.dp)
-                    )
-                    Spacer(modifier = Modifier.height(AppSpacing.Sm))
-                    Text(
-                        text = playbackError ?: "视频加载失败",
-                        style = AppTypography.BodyMedium,
-                        color = Color.White.copy(alpha = 0.85f),
-                        textAlign = TextAlign.Center
-                    )
-                    Spacer(modifier = Modifier.height(AppSpacing.Md))
-                    Surface(
-                        onClick = onDismiss,
-                        shape = RoundedCornerShape(AppSpacing.Corner.Md),
-                        color = glassSurface.copy(alpha = 0.95f)
-                    ) {
-                        Text(
-                            text = "关闭",
-                            style = AppTypography.LabelLarge,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.padding(horizontal = AppSpacing.Lg, vertical = AppSpacing.Sm)
-                        )
-                    }
-                }
-            }
-        }
-
-        // 顶部操作栏 — 关闭按钮 + 标题 + 横屏切换（控制器可见时显示）
-        if (isControllerVisible || playbackError != null) {
-            Row(
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .fillMaxWidth()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                Color.Black.copy(alpha = 0.6f),
-                                Color.Transparent
-                            )
-                        )
-                    )
-                    .windowInsetsPadding(WindowInsets.statusBars)
-                    .padding(horizontal = AppSpacing.Md, vertical = AppSpacing.Sm),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Surface(
-                    onClick = {
-                        hapticFeedback(BlyyHaptic.Tick)
-                        onDismiss()
-                    },
-                    shape = CircleShape,
-                    color = glassSurface.copy(alpha = 0.9f),
-                    tonalElevation = AppSpacing.Elevation.Sm,
-                    modifier = Modifier.size(44.dp)
-                ) {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "关闭",
-                            tint = Color.White
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.width(AppSpacing.Md))
-
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = videoTitle.ifBlank { "视频播放" },
-                        style = AppTypography.TitleMedium,
-                        color = Color.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    if (videoDescription.isNotBlank() && videoDescription != videoTitle) {
-                        Text(
-                            text = videoDescription,
-                            style = AppTypography.BodySmall,
-                            color = Color.White.copy(alpha = 0.7f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.width(AppSpacing.Md))
-
-                Surface(
-                    onClick = {
-                        hapticFeedback(BlyyHaptic.Tick)
-                        forceLandscape = !forceLandscape
-                    },
-                    shape = CircleShape,
-                    color = glassSurface.copy(alpha = 0.9f),
-                    tonalElevation = AppSpacing.Elevation.Sm,
-                    modifier = Modifier.size(44.dp)
-                ) {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = if (forceLandscape) Icons.Rounded.StayCurrentPortrait
-                                          else Icons.Rounded.ScreenRotation,
-                            contentDescription = if (forceLandscape) "竖屏" else "横屏",
-                            tint = Color.White
-                        )
-                    }
-                }
-            }
-        }
-
-        // 底部提示
-        if (!isControllerVisible) {
-            Text(
-                text = "点击屏幕显示控件",
-                style = AppTypography.LabelSmall,
-                color = Color.White.copy(alpha = 0.5f),
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .windowInsetsPadding(WindowInsets.navigationBars)
-                    .padding(bottom = AppSpacing.Md)
-            )
-        }
-    }
-}

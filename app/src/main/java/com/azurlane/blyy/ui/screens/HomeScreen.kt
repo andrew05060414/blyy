@@ -129,11 +129,14 @@ fun HomeScreen(
     // openWiki 包装为 remember 化的 val，避免每次重组重新分配闭包
     val openWiki = remember(context) {
         { ship: Ship ->
-            val url = if (ship.archiveType == com.azurlane.blyy.viewmodel.ArchiveType.STUDENT.name) {
-                // 学生档案（蔚蓝档案）：link 已存储 gamekee 学生详情页完整 URL
-                ship.link.ifBlank { "https://www.gamekee.com/ba/" }
+            // 非船坞档案（学生 / 星原）的 link 就是源站详情页完整 URL，直接打开；
+            // 船坞的 link 只是 biligame wiki 的舰名后缀，需要按舰名拼 URL
+            val archive = com.azurlane.blyy.viewmodel.ArchiveType.fromNameOrNull(ship.archiveType)
+            val url = if (archive != null && archive != com.azurlane.blyy.viewmodel.ArchiveType.DOCK &&
+                ship.link.isNotBlank()
+            ) {
+                ship.link
             } else {
-                // 舰娘档案（碧蓝航线）：构建 biligame wiki URL
                 val processedName = ship.name
                     .replace(".改", "")
                     .replace("改", "")
@@ -406,6 +409,47 @@ private fun ClassicHomeTopBar(
 }
 
 /**
+ * 誓约光晕 Brush 缓存：三枚径向渐变的几何（center/radius）只依赖画布尺寸，
+ * 动画变化的 alpha 改由 drawRect(alpha=) 通道承载，尺寸不变时跨帧复用同一 Shader。
+ * colors 内的固定系数与原实现数学等价（drawRect alpha 与渐变各 stop alpha 相乘）。
+ */
+private class OathGlowBrushCache {
+    private var width = Float.NaN
+    private var height = Float.NaN
+    lateinit var mainBrush: Brush
+        private set
+    lateinit var warmBrush: Brush
+        private set
+    lateinit var goldBrush: Brush
+        private set
+
+    fun ensure(width: Float, height: Float) {
+        if (this.width == width && this.height == height) return
+        this.width = width
+        this.height = height
+        mainBrush = Brush.radialGradient(
+            colors = listOf(
+                AppColors.Favorite.Pink,
+                AppColors.Favorite.PinkLight.copy(alpha = 0.4f),
+                Color.Transparent
+            ),
+            center = Offset(width * 0.5f, height * 1.1f),
+            radius = height * 0.8f
+        )
+        warmBrush = Brush.radialGradient(
+            colors = listOf(AppColors.Favorite.PinkDark, Color.Transparent),
+            center = Offset(width * -0.1f, height * 1.15f),
+            radius = width * 0.6f
+        )
+        goldBrush = Brush.radialGradient(
+            colors = listOf(AppColors.Favorite.Gold, Color.Transparent),
+            center = Offset(width * 1.1f, height * -0.1f),
+            radius = width * 0.5f
+        )
+    }
+}
+
+/**
  * 誓约舰娘专属氛围背景
  * 三层结构：粉色光晕底层 + 漂浮粒子中层 + 渐变纹理顶层
  */
@@ -445,44 +489,21 @@ private fun OathAmbientBackground() {
 
     Box(modifier = Modifier.fillMaxSize()) {
         // ── 第1层：底部粉色径向光晕（誓约主色调）──
+        // Brush 按尺寸缓存 + 动画 alpha 走 drawRect(alpha=) 通道：
+        // 此前每帧新建 3 个 radialGradient Shader（60fps 无限动画驱动）造成持续 GC/GPU 开销。
+        // 数学上等价：原 colors 内 alpha=glowColor 的动态系数，改由 drawRect(alpha=) 统一乘。
+        val glowBrushCache = remember { OathGlowBrushCache() }
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .drawBehind {
+                    glowBrushCache.ensure(size.width, size.height)
                     // 中心底部大光晕
-                    drawRect(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                AppColors.Favorite.Pink.copy(alpha = glowAlpha),
-                                AppColors.Favorite.PinkLight.copy(alpha = glowAlpha * 0.4f),
-                                Color.Transparent
-                            ),
-                            center = Offset(size.width * 0.5f, size.height * 1.1f),
-                            radius = size.height * 0.8f
-                        )
-                    )
+                    drawRect(brush = glowBrushCache.mainBrush, alpha = glowAlpha)
                     // 左下角暖粉光晕
-                    drawRect(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                AppColors.Favorite.PinkDark.copy(alpha = secondaryGlowAlpha),
-                                Color.Transparent
-                            ),
-                            center = Offset(size.width * -0.1f, size.height * 1.15f),
-                            radius = size.width * 0.6f
-                        )
-                    )
+                    drawRect(brush = glowBrushCache.warmBrush, alpha = secondaryGlowAlpha)
                     // 右上角金色光晕
-                    drawRect(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                AppColors.Favorite.Gold.copy(alpha = goldGlowAlpha),
-                                Color.Transparent
-                            ),
-                            center = Offset(size.width * 1.1f, size.height * -0.1f),
-                            radius = size.width * 0.5f
-                        )
-                    )
+                    drawRect(brush = glowBrushCache.goldBrush, alpha = goldGlowAlpha)
                 }
         )
 
@@ -692,7 +713,8 @@ fun EmptyFavoritesView(onNavigateToGallery: () -> Unit) {
             // 1. 悬浮艺术装置（图标区）
             AnimatedVisibility(
                 visible = isVisible,
-                enter = fadeIn(tween(800)) + slideInVertically(tween(800, easing = AppAnimation.Easings.Standard)) { 100 }
+                enter = fadeIn(tween(AppAnimation.Duration.VerySlow)) +
+                    slideInVertically(tween(AppAnimation.Duration.VerySlow, easing = AppAnimation.Easings.Standard)) { 100 }
             ) {
                 PremiumFloatingArtwork()
             }
@@ -703,7 +725,8 @@ fun EmptyFavoritesView(onNavigateToGallery: () -> Unit) {
             val isDark = LocalIsDark.current
             AnimatedVisibility(
                 visible = isVisible,
-                enter = fadeIn(tween(800, delayMillis = 150)) + slideInVertically(tween(800, delayMillis = 150, easing = AppAnimation.Easings.Standard)) { 50 }
+                enter = fadeIn(tween(AppAnimation.Duration.VerySlow, delayMillis = 150)) +
+                    slideInVertically(tween(AppAnimation.Duration.VerySlow, delayMillis = 150, easing = AppAnimation.Easings.Standard)) { 50 }
             ) {
                 Text(
                     text = "后宅空荡荡的...",
@@ -718,7 +741,8 @@ fun EmptyFavoritesView(onNavigateToGallery: () -> Unit) {
             // 3. 描述文本
             AnimatedVisibility(
                 visible = isVisible,
-                enter = fadeIn(tween(800, delayMillis = 300)) + slideInVertically(tween(800, delayMillis = 300, easing = AppAnimation.Easings.Standard)) { 50 }
+                enter = fadeIn(tween(AppAnimation.Duration.VerySlow, delayMillis = 300)) +
+                    slideInVertically(tween(AppAnimation.Duration.VerySlow, delayMillis = 300, easing = AppAnimation.Easings.Standard)) { 50 }
             ) {
                 Text(
                     text = "在船坞中长按舰娘头像可以与其誓约\n构建属于你们的专属避风港",
@@ -734,7 +758,8 @@ fun EmptyFavoritesView(onNavigateToGallery: () -> Unit) {
             // 4. 高级交互按钮
             AnimatedVisibility(
                 visible = isVisible,
-                enter = fadeIn(tween(800, delayMillis = 450)) + slideInVertically(tween(800, delayMillis = 450, easing = AppAnimation.Easings.Standard)) { 50 }
+                enter = fadeIn(tween(AppAnimation.Duration.VerySlow, delayMillis = 450)) +
+                    slideInVertically(tween(AppAnimation.Duration.VerySlow, delayMillis = 450, easing = AppAnimation.Easings.Standard)) { 50 }
             ) {
                 PremiumInteractiveButton(
                     text = "去挑选舰娘",
@@ -904,9 +929,14 @@ fun PremiumInteractiveButton(
             modifier = Modifier
                 .background(
                     brush = Brush.linearGradient(
-                        colors = listOf(
+                        // 亮色模式按 V2 规范用 PrimaryDeep→Primary：原 primary@80% 端
+                        // 在亮色海床上白字仅 ~2.9:1（AA 不达标）
+                        colors = if (LocalIsDark.current) listOf(
                             MaterialTheme.colorScheme.primary,
                             MaterialTheme.colorScheme.primary.copy(alpha = 0.8f)
+                        ) else listOf(
+                            AppColors.PrimaryDeepLight,
+                            AppColors.PrimaryLight
                         )
                     )
                 )

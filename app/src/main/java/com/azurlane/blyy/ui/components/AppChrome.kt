@@ -13,6 +13,7 @@ import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.rememberInfiniteTransition
@@ -34,6 +35,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -51,15 +53,18 @@ import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Cake
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Image
-import androidx.compose.material.icons.rounded.Leaderboard
+import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PhotoCamera
+import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.Star
@@ -96,6 +101,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -131,7 +137,7 @@ import com.azurlane.blyy.ui.screens.ImageCropperScreen
 import com.azurlane.blyy.ui.screens.JiuxinChatScreen
 import com.azurlane.blyy.ui.screens.JiuxinConfigScreen
 import com.azurlane.blyy.ui.screens.JiuxinShipConfigScreen
-import com.azurlane.blyy.ui.screens.LeaderboardScreen
+import com.azurlane.blyy.ui.screens.PersonalScoreScreen
 import com.azurlane.blyy.ui.screens.SecretaryShipModeScreen
 import com.azurlane.blyy.ui.screens.SecretaryShipPickFromGalleryScreen
 import com.azurlane.blyy.ui.screens.SecretaryShipPickFromHomeScreen
@@ -153,6 +159,7 @@ import com.azurlane.blyy.ui.theme.LocalIsDark
 import com.azurlane.blyy.ui.theme.LocalUiStyle
 import com.azurlane.blyy.ui.theme.isCommandCenter
 import com.azurlane.blyy.ui.theme.isWatchScreen
+import com.azurlane.blyy.ui.theme.withCjkLinePadding
 import com.azurlane.blyy.util.AppUpdateChecker
 import com.azurlane.blyy.util.UpdateInfo
 import com.azurlane.blyy.viewmodel.ArchiveType
@@ -282,17 +289,17 @@ private fun RowScope.ModernNavigationItem(
         label = "IconScale"
     )
 
-    // 指示器淡入淡出 — 统一 normal token
-    val indicatorAlpha by animateFloatAsState(
-        targetValue = if (isSelected) 1f else 0f,
-        animationSpec = AppAnimation.Specs.normal(),
-        label = "IndicatorAlpha"
+    // 图标与文字色彩平滑过渡 — 替代硬切，切换 tab 时无闪变
+    val iconTint by animateColorAsState(
+        targetValue = if (isSelected) accentColor
+        else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.62f),
+        animationSpec = tween(AppAnimation.Duration.Normal, easing = AppAnimation.Easings.Standard),
+        label = "IconTint"
     )
 
     // 选中态光晕呼吸 — gating：仅在 isSelected=true 时挂载 rememberInfiniteTransition，
     // 未选中项移出组合树，零 CPU/GPU 开销（4 个 tab 仅 1 个跑无限动画，省 75% 开销）。
-    // 两个分支均返回 State<Float>，由 `by` 委托读取。
-    val glowPulse by if (isSelected) {
+    val glowPulse by if (isSelected && isCommandCenter) {
         rememberInfiniteTransition(label = "navItemGlow").animateFloat(
             initialValue = 0.72f,
             targetValue = 1f,
@@ -315,24 +322,27 @@ private fun RowScope.ModernNavigationItem(
         color = Color.Transparent,
         shape = RoundedCornerShape(AppSpacing.Corner.Lg)
     ) {
+        // 常显文字 + 填满高度垂直居中：内容实际高度 ≈58dp < Row 72dp。
+        // 此前列改为「内边距 + 固有高度」（8×2+44+2+19≈81dp），超出 Row 定高被
+        // clip(navShape) 裁剪，标签底部被削掉——文字显示不全的根因
         Column(
             modifier = Modifier
-                .padding(vertical = AppSpacing.Sm)
+                .fillMaxHeight()
                 .fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
             Box(
                 modifier = Modifier
-                    .size(if (isWatch) 30.dp else 40.dp)
+                    .size(if (isWatch) 30.dp else 44.dp)
                     .then(
                         if (isCommandCenter && isSelected) {
                             Modifier
                                 .background(
                                     brush = Brush.radialGradient(
                                         colors = listOf(
-                                            accentColor.copy(alpha = 0.24f * indicatorAlpha * glowPulse),
-                                            accentColor.copy(alpha = 0.10f * indicatorAlpha),
+                                            accentColor.copy(alpha = 0.24f * glowPulse),
+                                            accentColor.copy(alpha = 0.10f),
                                             Color.Transparent
                                         )
                                     ),
@@ -342,26 +352,18 @@ private fun RowScope.ModernNavigationItem(
                                     width = 1.dp,
                                     brush = Brush.sweepGradient(
                                         colors = listOf(
-                                            accentColor.copy(alpha = 0.65f * indicatorAlpha * glowPulse),
-                                            AppColors.Accent.Gold.copy(alpha = 0.28f * indicatorAlpha),
-                                            accentColor.copy(alpha = 0.32f * indicatorAlpha)
+                                            accentColor.copy(alpha = 0.65f * glowPulse),
+                                            AppColors.Accent.Gold.copy(alpha = 0.28f),
+                                            accentColor.copy(alpha = 0.32f)
                                         )
                                     ),
                                     shape = CircleShape
                                 )
-                        } else if (isCommandCenter && !isSelected) {
-                            // 未选中项也加一层极淡的描边，保持视觉一致性
-                            Modifier.border(
-                                width = 1.dp,
-                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.15f),
-                                shape = CircleShape
-                            )
                         } else if (isSelected) {
-                            Modifier
-                                .background(
-                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f * indicatorAlpha),
-                                    CircleShape
-                                )
+                            Modifier.background(
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
+                                CircleShape
+                            )
                         } else Modifier
                     ),
                 contentAlignment = Alignment.Center
@@ -372,69 +374,22 @@ private fun RowScope.ModernNavigationItem(
                     modifier = Modifier
                         .size(if (isWatch) 18.dp else 24.dp)
                         .scale(iconScale),
-                    tint = if (isSelected) {
-                        accentColor
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
-                    }
+                    tint = iconTint
                 )
             }
 
-            // 文字与指示器使用 AnimatedVisibility 平滑出入，避免布局跳变
-            AnimatedVisibility(
-                visible = isSelected,
-                enter = fadeIn(tween(AppAnimation.Duration.Fast)) +
-                    expandVertically(tween(AppAnimation.Duration.Normal)),
-                exit = fadeOut(tween(AppAnimation.Duration.Instant)) +
-                    shrinkVertically(tween(AppAnimation.Duration.Fast))
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    Spacer(modifier = Modifier.height(if (isWatch) 1.dp else AppSpacing.Xxs))
+            Spacer(modifier = Modifier.height(if (isWatch) 1.dp else 2.dp))
 
-                    Text(
-                        text = displayLabel,
-                        style = if (isWatch) AppTypography.NavigationLabel.copy(fontSize = 9.sp) else AppTypography.NavigationLabel,
-                        color = accentColor,
-                        modifier = Modifier.padding(horizontal = AppSpacing.Sm)
-                    )
-
-                    Spacer(modifier = Modifier.height(2.dp))
-
-                    // 选中指示条 — 呼吸感与图标光晕同步，增强"活"的视觉律动
-                    Box(
-                        modifier = Modifier
-                            .padding(horizontal = AppSpacing.Sm)
-                            .height(3.dp)
-                            .width(20.dp)
-                            .clip(RoundedCornerShape(AppSpacing.Corner.Xxs))
-                            .background(
-                                if (isCommandCenter) {
-                                    Brush.horizontalGradient(
-                                        colors = listOf(
-                                            Color.Transparent,
-                                            accentColor.copy(alpha = glowPulse),
-                                            AppColors.Accent.Gold.copy(alpha = 0.8f * glowPulse),
-                                            accentColor.copy(alpha = glowPulse),
-                                            Color.Transparent
-                                        )
-                                    )
-                                } else {
-                                    Brush.horizontalGradient(
-                                        colors = listOf(
-                                            Color.Transparent,
-                                            accentColor,
-                                            accentColor,
-                                            Color.Transparent
-                                        )
-                                    )
-                                }
-                            )
-                    )
-                }
-            }
+            // 常显文字 — 色彩随选中态平滑过渡（选中=主色，未选中=弱化变体色）
+            Text(
+                text = displayLabel,
+                style = if (isWatch) AppTypography.NavigationLabel.copy(fontSize = 9.sp) else AppTypography.NavigationLabel,
+                color = iconTint,
+                maxLines = 1,
+                // 大字体缩放下的兜底：极窄条目省略号而非硬裁剪
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = AppSpacing.Xs)
+            )
         }
     }
 }
@@ -471,10 +426,26 @@ internal fun ModernDrawerSheet(
         ),
         DrawerMenuItem(
             route = "live2d",
-            label = "查看Live2D",
+            label = "Live2D 皮肤",
             icon = Icons.Rounded.ViewInAr,
-            description = "浏览Live2D模型库",
+            description = "导入并查看本地 Live2D 模型",
             color = MaterialTheme.colorScheme.tertiary,
+            group = "娱乐"
+        ),
+        DrawerMenuItem(
+            route = "gameimport",
+            label = "游戏资源导入",
+            icon = Icons.Rounded.CloudDownload,
+            description = "导入 SD 小人 / 动态皮肤 / 立绘 / Live2D 资源包",
+            color = MaterialTheme.colorScheme.secondary,
+            group = "娱乐"
+        ),
+        DrawerMenuItem(
+            route = "birthday_calendar",
+            label = "生日日历",
+            icon = Icons.Rounded.Cake,
+            description = "查看舰娘生日与近期寿星",
+            color = MaterialTheme.colorScheme.primary,
             group = "娱乐"
         ),
         DrawerMenuItem(
@@ -494,6 +465,14 @@ internal fun ModernDrawerSheet(
             group = "挑战"
         ),
         DrawerMenuItem(
+            route = "guess_skill",
+            label = "技能识舰娘",
+            icon = Icons.Rounded.AutoAwesome,
+            description = "通过技能图标辨认舰娘",
+            color = MaterialTheme.colorScheme.tertiary,
+            group = "挑战"
+        ),
+        DrawerMenuItem(
             route = "guess_history",
             label = "历史记录",
             icon = Icons.Rounded.History,
@@ -502,10 +481,10 @@ internal fun ModernDrawerSheet(
             group = "挑战"
         ),
         DrawerMenuItem(
-            route = "leaderboard",
-            label = "积分排行榜",
-            icon = Icons.Rounded.Leaderboard,
-            description = "查看全服成绩排名",
+            route = "my_scores",
+            label = "我的成绩榜",
+            icon = Icons.Rounded.EmojiEvents,
+            description = "个人历史成绩与纪录（本地）",
             color = MaterialTheme.colorScheme.primary,
             group = "挑战"
         ),
@@ -539,6 +518,14 @@ internal fun ModernDrawerSheet(
             icon = Icons.Rounded.Settings,
             description = "界面风格与显示偏好",
             color = MaterialTheme.colorScheme.tertiary,
+            group = "系统"
+        ),
+        DrawerMenuItem(
+            route = "backup_restore",
+            label = "备份与恢复",
+            icon = Icons.Rounded.Backup,
+            description = "换机迁移与回滚（誓约/成绩/设置）",
+            color = MaterialTheme.colorScheme.primary,
             group = "系统"
         ),
         DrawerMenuItem(
@@ -650,7 +637,8 @@ internal fun ModernDrawerSheet(
                         }
                         Text(
                             text = "玩法菜单",
-                            style = if (isWatch) AppTypography.TitleLarge.copy(fontSize = 18.sp) else AppTypography.TitleLarge,
+                            style = (if (isWatch) AppTypography.TitleLarge.copy(fontSize = 18.sp) else AppTypography.TitleLarge)
+                                .withCjkLinePadding(),
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface
                         )
@@ -851,13 +839,13 @@ private fun ModernDrawerItem(
             ) {
                 Text(
                     text = item.label,
-                    style = AppTypography.TitleMedium,
+                    style = AppTypography.TitleMedium.withCjkLinePadding(),
                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
                     color = if (isSelected) item.color else MaterialTheme.colorScheme.onSurface
                 )
                 Text(
                     text = item.description,
-                    style = AppTypography.BodySmall,
+                    style = AppTypography.BodySmall.withCjkLinePadding(),
                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
                 )
             }
@@ -924,8 +912,9 @@ internal fun UpdateAvailableDialog(
         label = "iconScale"
     )
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
+    BlyyFormDialog(
+        onDismiss = onDismiss,
+        title = "发现新版本",
         icon = {
             Box(
                 modifier = Modifier
@@ -950,13 +939,6 @@ internal fun UpdateAvailableDialog(
                         .scale(iconScale)
                 )
             }
-        },
-        title = {
-            Text(
-                text = "发现新版本",
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface
-            )
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -1117,8 +1099,7 @@ internal fun UpdateAvailableDialog(
             TextButton(onClick = onSkipVersion) {
                 Text("稍后自行更新")
             }
-        },
-        shape = if (isWatch) RoundedCornerShape(AppSpacing.Corner.Lg) else RoundedCornerShape(AppSpacing.Corner.Xxl)
+        }
     )
 }
 
