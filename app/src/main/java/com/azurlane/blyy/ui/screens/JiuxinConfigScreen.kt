@@ -141,6 +141,7 @@ fun JiuxinConfigScreen(
     val scope = rememberCoroutineScope()
     val apiKey by viewModel.apiKey.collectAsStateWithLifecycle()
     val apiUrl by viewModel.apiUrl.collectAsStateWithLifecycle()
+    val gameStatusUrl by viewModel.gameStatusUrl.collectAsStateWithLifecycle()
     val systemPrompt by viewModel.systemPrompt.collectAsStateWithLifecycle()
     val jiuxinName by viewModel.jiuxinName.collectAsStateWithLifecycle()
     val avatarUrl by viewModel.avatarUrl.collectAsStateWithLifecycle()
@@ -265,6 +266,8 @@ fun JiuxinConfigScreen(
                         isModelExpanded = isModelExpanded,
                         apiConfigs = apiConfigs,
                         successColor = successColor,
+                        gameStatusUrl = gameStatusUrl,
+                        onSaveGameStatusUrl = viewModel::saveGameStatusUrl,
                         onSaveApiUrl = viewModel::saveApiUrl,
                         onSaveApiKey = viewModel::saveApiKey,
                         onSaveModel = viewModel::saveModel,
@@ -640,9 +643,9 @@ fun JiuxinConfigScreen(
     }
     // 从 URL 导入人设包对话框
     if (showImportPersonaDialog) {
-        AlertDialog(
-            onDismissRequest = { showImportPersonaDialog = false; viewModel.resetPersonaImportState() },
-            title = { Text("从 URL 导入人设包") },
+        BlyyFormDialog(
+            onDismiss = { showImportPersonaDialog = false; viewModel.resetPersonaImportState() },
+            title = "从 URL 导入人设包",
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.Sm)) {
                     Text(

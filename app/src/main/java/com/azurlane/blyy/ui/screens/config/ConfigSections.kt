@@ -471,6 +471,8 @@ internal fun ApiSection(
     isModelExpanded: Boolean,
     apiConfigs: List<ApiConfig>,
     successColor: Color,
+    gameStatusUrl: String,
+    onSaveGameStatusUrl: (String) -> Unit,
     onSaveApiUrl: (String) -> Unit,
     onSaveApiKey: (String) -> Unit,
     onSaveModel: (String) -> Unit,
@@ -619,6 +621,15 @@ internal fun ApiSection(
                             }
                         }
                     }
+                    StableOutlinedTextField(
+                        value = gameStatusUrl, onValueChange = onSaveGameStatusUrl, modifier = Modifier.fillMaxWidth(),
+                        label = { Text("挂机状态地址（选填）") },
+                        placeholder = { Text("https://…/game-status") },
+                        singleLine = true, textStyle = AppTypography.BodyMedium,
+                        supportingText = { Text("填了以后，当班秘书舰能告诉你碧蓝挂机的情况", style = AppTypography.LabelSmall) },
+                        colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = MaterialTheme.colorScheme.primary),
+                        shape = RoundedCornerShape(AppSpacing.Corner.Sm)
+                    )
                     BlyyPrimaryButton(
                         text = when (connectionState) { is ConnectionTestState.Testing -> "测试中..."; else -> "测试连接" },
                         onClick = onTestConnection,

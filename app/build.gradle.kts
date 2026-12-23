@@ -83,6 +83,10 @@ android {
     }
 
     buildTypes {
+        debug {
+            // 和原版 blyy 并排安装，不动手机上已有的那个
+            applicationIdSuffix = ".juus"
+        }
         release {
             if (hasSigningCredentials) {
                 signingConfig = signingConfigs.getByName("release")

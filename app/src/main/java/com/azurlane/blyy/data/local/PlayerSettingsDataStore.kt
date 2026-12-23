@@ -165,6 +165,7 @@ class PlayerSettingsDataStore @Inject constructor(
         // AI 配置
         private val AI_API_KEY_KEY = stringPreferencesKey("ai_api_key")
         private val AI_CUSTOM_BASE_URL_KEY = stringPreferencesKey("ai_custom_base_url")
+        private val GAME_STATUS_URL_KEY = stringPreferencesKey("game_status_url")
         private val AI_SYSTEM_PROMPT_KEY = stringPreferencesKey("ai_system_prompt")
         private val AI_NAME_KEY = stringPreferencesKey("ai_name")
         private val AI_AVATAR_URL_KEY = stringPreferencesKey("ai_avatar_url")
@@ -877,6 +878,8 @@ class PlayerSettingsDataStore @Inject constructor(
         .map { SecretCipher.decrypt(it[AI_API_KEY_KEY]) }
         .flowOn(Dispatchers.Default)
     val aiCustomBaseUrl: Flow<String> = safeData.map { it[AI_CUSTOM_BASE_URL_KEY] ?: "" }
+    /** 家里后台的挂机状态地址，空表示不用（见 com.juus.duty.DutyShipStatus） */
+    val gameStatusUrl: Flow<String> = safeData.map { it[GAME_STATUS_URL_KEY] ?: "" }
     val aiSystemPrompt: Flow<String> = safeData.map { it[AI_SYSTEM_PROMPT_KEY] ?: "" }
     val aiName: Flow<String> = safeData.map { it[AI_NAME_KEY] ?: "" }
     val aiAvatarUrl: Flow<String> = safeData.map { it[AI_AVATAR_URL_KEY] ?: "" }
@@ -897,6 +900,7 @@ class PlayerSettingsDataStore @Inject constructor(
         context.dataStore.edit { it[AI_API_KEY_KEY] = encrypted }
     }
     suspend fun setAiCustomBaseUrl(url: String) { context.dataStore.edit { it[AI_CUSTOM_BASE_URL_KEY] = url } }
+    suspend fun setGameStatusUrl(url: String) { context.dataStore.edit { it[GAME_STATUS_URL_KEY] = url } }
     suspend fun setAiSystemPrompt(prompt: String) { context.dataStore.edit { it[AI_SYSTEM_PROMPT_KEY] = prompt } }
     suspend fun setAiName(name: String) { context.dataStore.edit { it[AI_NAME_KEY] = name } }
     suspend fun setAiAvatarUrl(url: String) { context.dataStore.edit { it[AI_AVATAR_URL_KEY] = url } }
