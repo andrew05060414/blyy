@@ -51,7 +51,8 @@ class DutyShipStatus @Inject constructor(client: OkHttpClient) {
         internal fun notOnDutyNote(secretary: String) =
             "碧蓝航线挂机的情况只有当班秘书舰「$secretary」看得到。被问到就说这事得问她，不要自己编；没问就别提。"
 
+        // 船坞里改造版单独一行，叫「X.改」，和 X 是同一位
         internal fun isOnDuty(secretary: String, vararg names: String): Boolean =
-            names.any { it.trim() == secretary.trim() }
+            names.any { it.trim().removeSuffix(".改") == secretary.trim().removeSuffix(".改") }
     }
 }

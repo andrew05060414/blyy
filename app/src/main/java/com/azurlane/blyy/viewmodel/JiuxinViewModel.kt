@@ -2692,6 +2692,14 @@ class JiuxinViewModel @Inject constructor(
 
         val otherMembers = session.groupMembers.filter { it.id != member.id }
             .joinToString("、") { it.jiuxinName }
+        // 动态上下文截取：基于字符数估算 token，避免长消息超出模型上下文窗口
+        // 先取消息再等挂机状态，等的时候切走会话也不会拿错
+        val recentMessages = selectContextMessages(
+            _chatState.value.messages,
+            maxMessages = MAX_GROUP_CONTEXT_MESSAGES,
+            maxChars = MAX_GROUP_CONTEXT_CHARS
+        )
+
         val groupContext = buildString {
             if (member.systemPrompt.isNotBlank()) append(member.systemPrompt).append("\n\n")
             append("【群聊场景】你正在一个群聊中，群名为「").append(session.name).append("」。")
@@ -2733,12 +2741,6 @@ class JiuxinViewModel @Inject constructor(
             append(dutyNote(member.jiuxinName, member.voiceShipName))
         }
 
-        // 动态上下文截取：基于字符数估算 token，避免长消息超出模型上下文窗口
-        val recentMessages = selectContextMessages(
-            _chatState.value.messages,
-            maxMessages = MAX_GROUP_CONTEXT_MESSAGES,
-            maxChars = MAX_GROUP_CONTEXT_CHARS
-        )
         // 构造 OpenAI 兼容 messages 数组（system + 带标识的历史消息）
         val roleMessages = buildList {
             add(ChatRoleMessage(role = "system", content = groupContext))
@@ -3089,6 +3091,9 @@ class JiuxinViewModel @Inject constructor(
         val modelStr = session?.model?.ifBlank { settings.aiModel.first() } ?: settings.aiModel.first()
         val model = modelStr.ifBlank { DEFAULT_MODEL }
 
+        // 先取消息再等挂机状态，等的时候切走会话也不会拿错
+        val recentMessages = _chatState.value.messages.takeLast(20)
+
         // 长期记忆注入：把该舰娘跨会话的记忆摘要拼进 systemPrompt，
         // 使舰娘"记得"之前会话的相处内容。记忆按会话身份（computeShipKey）定位。
         val effectivePrompt = buildString {
@@ -3101,8 +3106,6 @@ class JiuxinViewModel @Inject constructor(
             }
             append(dutyNote(session?.jiuxinName ?: jiuxinName.value, session?.voiceShipName ?: voiceShipName.value))
         }
-
-        val recentMessages = _chatState.value.messages.takeLast(20)
 
         // 构造 OpenAI 兼容 messages 数组（system + history）
         // 注意：recentMessages 已包含最新用户消息（sendMessage 中 addMessage 在 callApi 之前），

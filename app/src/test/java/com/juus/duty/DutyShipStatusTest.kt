@@ -39,6 +39,11 @@ class DutyShipStatusTest {
     }
 
     @Test
+    fun `改造版和原版算同一位`() {
+        assertTrue(note(url, "贝尔法斯特.改", "贝尔法斯特").contains("状态：挂机开着"))
+    }
+
+    @Test
     fun `不当班的舰娘不去读状态`() {
         assertTrue(note(url, "贝尔法斯特", "标枪", "标枪").contains("只有当班秘书舰「贝尔法斯特」看得到"))
         assertEquals(0, hits)
