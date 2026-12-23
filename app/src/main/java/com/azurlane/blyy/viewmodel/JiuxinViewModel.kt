@@ -36,6 +36,7 @@ import com.azurlane.blyy.data.repository.ShipRepository
 import com.azurlane.blyy.domain.GetVoicesUseCase
 import com.azurlane.blyy.data.model.StickerResource
 import com.azurlane.blyy.util.StickerMatcher
+import com.juus.duty.DutyShipStatus
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
@@ -117,6 +118,7 @@ class JiuxinViewModel @Inject constructor(
     private val getVoicesUseCase: GetVoicesUseCase,
     private val client: OkHttpClient,
     private val apiRepository: JiuxinApiRepository,
+    private val dutyShipStatus: DutyShipStatus,
     @ApplicationContext private val context: Context
 ) : ViewModel() {
 
@@ -180,6 +182,7 @@ class JiuxinViewModel @Inject constructor(
     // ── 啾信配置 StateFlows ──
     val apiKey = settings.aiApiKey.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
     val apiUrl = settings.aiCustomBaseUrl.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
+    val gameStatusUrl = settings.gameStatusUrl.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
     // systemPrompt 使用独立 MutableStateFlow 而非直接从 DataStore 收集：
     // 用户在"人格提示词"输入框快速输入时，saveSystemPrompt 多次异步写 DataStore，
     // DataStore 串行写入排队，旧值会先完成并回流，覆盖 _systemPrompt 的最新值，
@@ -673,6 +676,7 @@ class JiuxinViewModel @Inject constructor(
     // ── 配置保存方法 ──
     fun saveApiKey(key: String) { viewModelScope.launch { settings.setAiApiKey(key) } }
     fun saveApiUrl(url: String) { viewModelScope.launch { settings.setAiCustomBaseUrl(url.trim()) } }
+    fun saveGameStatusUrl(url: String) { viewModelScope.launch { settings.setGameStatusUrl(url.trim()) } }
     fun saveSystemPrompt(prompt: String) {
         // 立即更新内存状态，确保 UI 实时响应（避免 DataStore 异步写入延迟导致光标跳末尾）
         _systemPrompt.value = prompt
@@ -2642,6 +2646,9 @@ class JiuxinViewModel @Inject constructor(
         }
     }
 
+    private suspend fun dutyNote(vararg names: String): String =
+        dutyShipStatus.promptNote(settings.gameStatusUrl.first(), settings.secretaryShipName.first(), *names)
+
     /**
      * 群聊 API 调用：以某位成员的视角构造群聊上下文。
      *
@@ -2723,6 +2730,7 @@ class JiuxinViewModel @Inject constructor(
                 append("【当前任务】请以你自己的身份和语气回复指挥官的最新消息。")
                 append("回复需简短自然，符合群聊氛围。")
             }
+            append(dutyNote(member.jiuxinName, member.voiceShipName))
         }
 
         // 动态上下文截取：基于字符数估算 token，避免长消息超出模型上下文窗口
@@ -3091,6 +3099,7 @@ class JiuxinViewModel @Inject constructor(
                     "回答时可自然沿用其中的称呼、话题与约定，但不要在回复中罗列记忆原文：\n")
                 append(memory)
             }
+            append(dutyNote(session?.jiuxinName ?: jiuxinName.value, session?.voiceShipName ?: voiceShipName.value))
         }
 
         val recentMessages = _chatState.value.messages.takeLast(20)

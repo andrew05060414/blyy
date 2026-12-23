@@ -11,6 +11,7 @@ import android.util.Log
 import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
+import com.azurlane.blyy.MainActivity
 import java.io.File
 import java.io.FileOutputStream
 
@@ -347,7 +348,7 @@ class AppIconManager(private val context: Context) {
             .setIcon(IconCompat.createWithAdaptiveBitmap(iconBitmap))
             .setIntent(
                 Intent(Intent.ACTION_MAIN).apply {
-                    setClassName(packageName, "$packageName.MainActivity")
+                    setClassName(packageName, MainActivity::class.java.name)
                     addCategory(Intent.CATEGORY_LAUNCHER)
                     flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
                 }
